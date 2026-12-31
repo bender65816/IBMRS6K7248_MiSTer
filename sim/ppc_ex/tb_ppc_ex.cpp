@@ -906,6 +906,52 @@ uint32_t measure_fpu_direct_latency(Vppc_ex_tb* tb, uint8_t op, bool single,
     return lat;
 }
 
+uint32_t measure_fpu_cq_pop_latency(Vppc_ex_tb* tb, uint8_t op, bool single,
+                                    uint64_t a, uint64_t b, uint64_t c, uint32_t fpscr) {
+    tb->fpu_flush          = 0;
+    tb->fpu_req_cq_push    = 1;
+    tb->fpu_req_pc         = 0x3000;
+    tb->fpu_req_insn       = 0xFC000000u;
+    tb->fpu_req_frd        = 7;
+    tb->fpu_req_frd_wr     = (op != FPU_CMPU && op != FPU_CMPO);
+    tb->fpu_req_fpscr_wr   = !(op >= FPU_MR && op <= FPU_SEL);
+    tb->fpu_req_cr_wr      = (op == FPU_CMPU || op == FPU_CMPO);
+    tb->fpu_req_cr_fld     = 1;
+    tb->fpu_ctl_op         = op;
+    tb->fpu_ctl_single     = single;
+    tb->fpu_ctl_rc         = 0;
+    tb->fpu_a              = a;
+    tb->fpu_b              = b;
+    tb->fpu_c              = c;
+    tb->fpu_fpscr_in       = fpscr;
+    tb->cq_arch_fpscr_in   = fpscr;
+    tb->fpu_req_valid      = 1;
+    tb->fpu_resp_ready     = 0;
+    tb->cq_pop_ready       = 0;
+    tb->ref_fpu_req_valid  = 0;
+    tb->ref_fpu_resp_ready = 0;
+
+    tb->eval();
+    if (!tb->dut_fpu_req_ready || !tb->cq_empty) fail("CQ not empty/ready at start of CQ latency check");
+    tick(tb); // cycle 0 -> 1: request accepted into empty CQ
+    tb->fpu_req_valid = 0;
+
+    uint32_t lat = 0;
+    for (uint32_t c_idx = 1; c_idx <= 64; c_idx++) {
+        tb->eval();
+        if (tb->cq_pop_valid) {
+            lat = c_idx;
+            tb->cq_pop_ready = 1;
+            tick(tb);
+            tb->cq_pop_ready = 0;
+            break;
+        }
+        tick(tb);
+    }
+    if (lat == 0) fail("CQ pop latency check timed out");
+    return lat;
+}
+
 uint32_t sw_fpscr_merge(uint32_t base_f, bool fpscr_wr, bool is_cmp,
                         uint32_t set_bits, bool fr, bool fi, bool fprf_we, uint8_t fprf) {
     if (!fpscr_wr) return base_f;
@@ -958,17 +1004,29 @@ void test_fpu_pipelined_latency_and_cq(Vppc_ex_tb* tb, Rng& rng) {
     uint32_t lat_frsp   = measure_fpu_direct_latency(tb, FPU_RSP,   false, v_a, v_b, v_c, 0);
     uint32_t lat_fadd   = measure_fpu_direct_latency(tb, FPU_ADD,   false, v_a, v_b, v_c, 0);
     uint32_t lat_fsub   = measure_fpu_direct_latency(tb, FPU_SUB,   false, v_a, v_b, v_c, 0);
+    uint32_t lat_fsub_p = measure_fpu_direct_latency(tb, FPU_SUB,   false, v_b, v_a, v_c, 0);
     uint32_t lat_fmadd  = measure_fpu_direct_latency(tb, FPU_MADD,  false, v_a, v_b, v_c, 0);
     uint32_t lat_fmsub  = measure_fpu_direct_latency(tb, FPU_MSUB,  false, v_a, v_b, v_c, 0);
     uint32_t lat_fnmadd = measure_fpu_direct_latency(tb, FPU_NMADD, false, v_a, v_b, v_c, 0);
     uint32_t lat_fnmsub = measure_fpu_direct_latency(tb, FPU_NMSUB, false, v_a, v_b, v_c, 0);
     uint32_t lat_cancel = measure_fpu_direct_latency(tb, FPU_SUB,   false, v_a, v_close, v_c, 0);
 
-    if (lat_fmul > 7 || lat_frsp > 7 || lat_fadd > 7 || lat_fsub > 7 ||
-        lat_fmadd > 7 || lat_fmsub > 7 || lat_fnmadd > 7 || lat_fnmsub > 7 || lat_cancel > 9) {
-        std::fprintf(stderr, "Arith latency > 7 cyc: fmul=%u fadd=%u fsub=%u fmadd=%u cancel=%u\n",
-                     lat_fmul, lat_fadd, lat_fsub, lat_fmadd, lat_cancel);
-        fail("Arithmetic fadd/fmul/fmadd latency exceeded 7 cycles");
+    uint32_t cql_fmr    = measure_fpu_cq_pop_latency(tb, FPU_MR,    false, v_a, v_b, v_c, 0);
+    uint32_t cql_fmul   = measure_fpu_cq_pop_latency(tb, FPU_MUL,   false, v_a, v_b, v_c, 0);
+    uint32_t cql_fadd   = measure_fpu_cq_pop_latency(tb, FPU_ADD,   false, v_a, v_b, v_c, 0);
+    uint32_t cql_fsub_p = measure_fpu_cq_pop_latency(tb, FPU_SUB,   false, v_b, v_a, v_c, 0);
+    uint32_t cql_fsub_z = measure_fpu_cq_pop_latency(tb, FPU_SUB,   false, v_a, v_b, v_c, 0);
+    uint32_t cql_fmadd  = measure_fpu_cq_pop_latency(tb, FPU_MADD,  false, v_a, v_b, v_c, 0);
+
+    if (lat_fmul > 5 || lat_frsp > 5 || lat_fadd > 5 || lat_fsub_p > 5 || lat_fsub > 6 ||
+        lat_fmadd > 6 || lat_fmsub > 7 || lat_fnmadd > 6 || lat_fnmsub > 7 || lat_cancel > 8 ||
+        cql_fmr != lat_fmr + 1 || cql_fmul != lat_fmul + 1 || cql_fadd != lat_fadd + 1 ||
+        cql_fsub_p != lat_fsub_p + 1 || cql_fsub_z != lat_fsub + 1 || cql_fmadd != lat_fmadd + 1) {
+        std::fprintf(stderr,
+                     "Arith/CQ latency exceeded target: dir(fmul=%u fadd=%u fsub=%u/%u fmadd=%u cancel=%u) cq(fmr=%u fmul=%u fadd=%u fsub=%u/%u fmadd=%u)\n",
+                     lat_fmul, lat_fadd, lat_fsub_p, lat_fsub, lat_fmadd, lat_cancel,
+                     cql_fmr, cql_fmul, cql_fadd, cql_fsub_p, cql_fsub_z, cql_fmadd);
+        fail("Arithmetic or empty-CQ pop latency exceeded target");
     }
 
     // 2. Pipelined CQ Initiation Interval (II) & Multi-In-Flight Concurrency checks
@@ -1040,8 +1098,14 @@ void test_fpu_pipelined_latency_and_cq(Vppc_ex_tb* tb, Rng& rng) {
     uint32_t fmul_ii1 = 0, fmul_iimax = 0, fmul_maxcnt = 0;
     double   fmul_iiavg = 0.0;
     measure_stream_ii(FPU_MUL, 32, fmul_ii1, fmul_iimax, fmul_iiavg, fmul_maxcnt);
-    if (fmul_iimax > 4 || fmul_maxcnt < 2)
-        fail("fmul initiation interval > 4 cycles or failed multi-in-flight overlap");
+    if (fmul_iimax > 3 || fmul_maxcnt < 2)
+        fail("fmul initiation interval > 3 cycles or failed multi-in-flight overlap");
+
+    uint32_t fadd_ii1 = 0, fadd_iimax = 0, fadd_maxcnt = 0;
+    double   fadd_iiavg = 0.0;
+    measure_stream_ii(FPU_ADD, 32, fadd_ii1, fadd_iimax, fadd_iiavg, fadd_maxcnt);
+    if (fadd_ii1 > 2 || fadd_iimax > 3 || fadd_maxcnt < 2)
+        fail("fadd initiation interval > 3 cycles or first-II > 2");
 
     uint32_t fsel_ii1 = 0, fsel_iimax = 0, fsel_maxcnt = 0;
     double   fsel_iiavg = 0.0;
@@ -1055,10 +1119,12 @@ void test_fpu_pipelined_latency_and_cq(Vppc_ex_tb* tb, Rng& rng) {
     if (fcmp_iimax > 2)
         fail("fcmpo initiation interval > 2 cycles");
 
-    std::printf("[PASS] ppc604_fpu_wrap latency & II: fmr/fsel/fcmp=%u/%u/%u cyc (II=%.2f), fmul=%u cyc (II=%.2f), fadd/fmadd=%u/%u cyc (first-II=%u, steady-II=%.2f, max_inflight=%u)\n",
-                lat_fmr, lat_fsel, lat_fcmpu, fsel_iiavg,
-                lat_fmul, fmul_iiavg,
-                lat_fadd, lat_fmadd, fmadd_ii1, fmadd_iiavg, fmadd_maxcnt);
+    std::printf("[PASS] ppc604_fpu_wrap latency & II: fmr/fsel/fcmp=%u/%u/%u cyc (cq=%u, II=%.2f), fmul=%u cyc (cq=%u, II=%.2f), fadd=%u cyc (cq=%u, first-II=%u, II=%.2f), fsub=%u/%u cyc, fmadd=%u cyc (cq=%u, II=%.2f, max_inflight=%u)\n",
+                lat_fmr, lat_fsel, lat_fcmpu, cql_fmr, fsel_iiavg,
+                lat_fmul, cql_fmul, fmul_iiavg,
+                lat_fadd, cql_fadd, fadd_ii1, fadd_iiavg,
+                lat_fsub_p, lat_fsub,
+                lat_fmadd, cql_fmadd, fmadd_iiavg, fmadd_maxcnt);
 
     // 3. 50,000-vector randomized multi-in-flight pipelined CQ stress vs DSPPC604_fpu
     struct CqRefVec {

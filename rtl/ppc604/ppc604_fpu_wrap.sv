@@ -3,15 +3,15 @@
 // PowerPC 604/604e pipelined IEEE-754 FPU wrapper.
 // - Registered input and output boundaries.
 // - 2-cycle fast path for fmr, fabs, fneg, fnabs, fsel, fcmpu, and fcmpo.
-// - Split Front/Back arithmetic pipeline (7-cycle fmadd/fadd/fsub/fmul/frsp,
-//   3-4 cycle initiation interval) with 4 dedicated Cyclone V 27x27 DSP blocks,
-//   fine-first radix-4 barrel aligner with parallel TZC sticky, 2-stage 162-bit
+// - Split Front/Back arithmetic pipeline (5-cycle fmul/fadd/frsp, 5-6 cycle fsub,
+//   6-7 cycle fmadd, 2-3 cycle initiation interval) with 4 dedicated Cyclone V
+//   27x27 DSP blocks, fine-first radix-4 barrel aligner, 1-2 stage 162-bit
 //   carry-select add/complement, radix-4 barrel normalizer, and pre-biased
 //   exponent round/pack stage.
 // - Radix-4 restoring divider (2 bits/cycle) for fdiv/fdivs/fres and LUT frsqrte.
 // - 3-entry in-flight metadata FIFO + 4-entry completed CQ (3 FIFO + 1 registered
-//   commit stage) in pure registers (0 M10Ks, 0 MLABs) with empty-CQ bypass and
-//   1-cycle FPSCR sticky merge forwarding.
+//   commit stage) in pure registers (0 M10Ks, 0 MLABs) with 0-extra-cycle empty-CQ
+//   direct commit load and 1-cycle FPSCR sticky merge forwarding.
 // - 2-stage pipelined FPSCR manipulation unit, lfs converter, and stfs converter.
 
 module ppc604_fpu_pipe
@@ -645,24 +645,42 @@ wire [7:0]         pre_sr_w   = (z_zero_f | (~pre_pin_z_q & pre_big_z_q)) ? 8'd1
                                 pre_pin_z_q ? 8'd0 : pre_edist_lo_q;
 wire signed [13:0] pre_ewin_w = pre_pin_z_q ? pre_ez_m108_q : e_win_f;
 
-// Pure registered shift selects (pin_z_f handles unshifted {mz, 31'd0} in F_S2; sr_f==192 zeroes zal_s2_w)
-wire z_use_pre = (fstate == F_PRE_GO2);
+// Pure registered shift selects (F_IDLE pre-shifts normal non-zero algn_only; F_S1 shifts FMA; F_PRE_GO2 shifts denormals)
+wire        z_use_idle  = (fstate == F_IDLE);
+wire        z_use_pre   = (fstate == F_PRE_GO2);
+wire        b_nze_in_w  = |b[62:52];
+wire        a_nze_in_w  = |a[62:52];
+wire [2:0]  sh_add3_in  = a[54:52] - b[54:52];
+wire [52:0] zfine_src_w = z_use_idle ? {b_nze_in_w, b[51:0]} : mz;
 (* keep = 1 *) logic [2:0] z_sh3_0, z_sh3_1, z_sh3_2, z_sh3_3;
 always_comb begin
-	z_sh3_0 = z_use_pre ? pre_edist_lo_q[2:0] : edist_s1_q[2:0];
-	z_sh3_1 = z_use_pre ? pre_edist_lo_q[2:0] : edist_s1_q[2:0];
-	z_sh3_2 = z_use_pre ? pre_edist_lo_q[2:0] : edist_s1_q[2:0];
-	z_sh3_3 = z_use_pre ? pre_edist_lo_q[2:0] : edist_s1_q[2:0];
+	logic [2:0] sh3;
+	sh3 = z_use_idle ? sh_add3_in : (z_use_pre ? pre_edist_lo_q[2:0] : edist_s1_q[2:0]);
+	z_sh3_0 = sh3;
+	z_sh3_1 = sh3;
+	z_sh3_2 = sh3;
+	z_sh3_3 = sh3;
 end
-wire [59:0] zfine_g0 = shr_mz_fine7(mz, z_sh3_0);
-wire [59:0] zfine_g1 = shr_mz_fine7(mz, z_sh3_1);
-wire [59:0] zfine_g2 = shr_mz_fine7(mz, z_sh3_2);
-wire [59:0] zfine_g3 = shr_mz_fine7(mz, z_sh3_3);
+wire [59:0] zfine_g0 = shr_mz_fine7(zfine_src_w, z_sh3_0);
+wire [59:0] zfine_g1 = shr_mz_fine7(zfine_src_w, z_sh3_1);
+wire [59:0] zfine_g2 = shr_mz_fine7(zfine_src_w, z_sh3_2);
+wire [59:0] zfine_g3 = shr_mz_fine7(zfine_src_w, z_sh3_3);
 wire [59:0] zfine_shared_w = {zfine_g3[59:45], zfine_g2[44:30], zfine_g1[29:15], zfine_g0[14:0]};
 
-// ---- F_S2 partial product sum (algn_only sets my = 2^52 in F_IDLE so DSPs produce {1'b0, mx, 52'd0} directly) ----
+// Locally duplicated 2-LUT state FFs for 1-LUT6 Front-to-Back handoff & output D-mux
+(* maxfan = 24 *) logic f_is_s1_add_q;
+(* maxfan = 24 *) logic f_is_s2_add_q;
+(* maxfan = 24 *) logic f_is_s2_mul_q;
+logic                   f_is_div_end_q;
+(* maxfan = 32 *) logic b_is_idle_q;
+(* maxfan = 32 *) logic b_is_pack_q;
+(* maxfan = 24 *) logic b_is_rnd_fast_q;
+(* maxfan = 24 *) logic out_v_dup_q;
+
+// ---- F_S1 (algn_only fast bypass) / F_S2 partial product sum & coarse alignment ----
 wire [78:0] p_hi_sum_w = {pp_hh, pp_ll[53:27]} + {26'd0, pp_lh} + {26'd0, pp_hl};
-wire [78:0] p_hi79_s2  = p_zero_f ? 79'd0 : p_hi_sum_w;
+wire [78:0] p_hi79_s2  = p_zero_f      ? 79'd0 :
+                         f_is_s1_add_q ? {1'b0, mx, 25'd0} : p_hi_sum_w;
 
 logic [83:0]  algn_mid84;
 logic [160:0] zal_s2_w;
@@ -692,7 +710,7 @@ always_comb begin
 end
 wire        eff_sub_s2  = s_p_f ^ s_z_f;
 wire        zst_s2_w    = ~z_zero_f & ({1'b0, sr_f} > (9'd108 + {3'd0, mz_tz_q}));
-wire [26:0] p_lo27_s2   = p_zero_f ? 27'd0 : pp_ll[26:0];
+wire [26:0] p_lo27_s2   = (p_zero_f | f_is_s1_add_q) ? 27'd0 : pp_ll[26:0];
 wire [26:0] rhs_lo27_s2 = zal_s2_w[26:0] ^ {27{eff_sub_s2}};
 wire [27:0] a0_s2_w     = {1'b0, p_lo27_s2} + {1'b0, rhs_lo27_s2} + {27'd0, eff_sub_s2 & ~zst_s2_w};
 
@@ -771,11 +789,12 @@ wire [81:0]  c2_lo82   = {1'b0, ~r_q[80:0]} + 82'd1;
 wire [80:0]  c2_hi_p1  = ~r_q[161:81] + 81'd1;
 wire [161:0] comp162_w = {c2_lo82[81] ? c2_hi_p1 : ~r_q[161:81], c2_lo82[80:0]};
 
-wire [7:0] add_plz    = p_hi79_q[78] ? 8'd55 : 8'd56;
-wire [7:0] add_lz_eff = (sr < add_plz) ? sr : add_plz;
-wire       sub_z_big  = (sr <= (add_plz - 8'd2));
-wire       sub_p_big  = (sr >= (add_plz + 8'd2));
-wire [7:0] sub_lz     = sub_z_big ? (sr + 8'd1) : (add_plz + 8'd1);
+wire [7:0] add_plz      = p_hi79_q[78] ? 8'd55 : 8'd56;
+wire [7:0] add_lz_eff   = (sr < add_plz) ? sr : add_plz;
+wire       sub_z_big    = (sr <= (add_plz - 8'd2));
+wire       sub_p_big    = (sr >= (add_plz + 8'd2));
+wire [7:0] sub_lz       = sub_z_big ? (sr + 8'd1) : (add_plz + 8'd1);
+wire       b1_skip_add2 = ~eff_sub | sub_p_big;
 
 // ---- B_LZC1 -> B_LZC2: compact 14-FF 2-group 108-bit LZC (eliminates 135:1 mux restructuring) ----
 logic       lzc_hi_v_q, lzc_lo_v_q;
@@ -1177,8 +1196,8 @@ wire [51:0]  sp2_frac      = sgl_q ? {s2_carry ? 23'd0 : s2_snorm_q[22:0], 29'd0
 
 logic        r2_iovf_q;
 
-// ---- Slow B_PACK status formatter (64-bit slow_res_w comes directly from registered p_hi79_q[63:0]) ----
-wire [63:0]  slow_res_w = p_hi79_q[63:0];
+// ---- Slow B_PACK status formatter (64-bit slow_res_w comes directly from registered k_q[63:0]) ----
+wire [63:0]  slow_res_w = k_q;
 logic [11:0] slow_set12_w;
 logic        slow_fr_w;
 logic        slow_fi_w;
@@ -1236,14 +1255,6 @@ wire [31:0] slow_fpscr_w = fast_fpscr_update(fpscr_q, b_old_vx_q, b_old_fex_nove
                                              1'b1, slow_fr_w & ~slow_sup_w, slow_fi_w & ~slow_sup_w,
                                              ~int_q & ~slow_sup_w, slow_fprf_w);
 
-// ---- Locally duplicated 2-LUT state FFs for 1-LUT6 Front-to-Back handoff & output D-mux ----
-(* maxfan = 24 *) logic f_is_s2_q;
-logic                   f_is_div_end_q;
-(* maxfan = 32 *) logic b_is_idle_q;
-(* maxfan = 32 *) logic b_is_pack_q;
-(* maxfan = 24 *) logic b_is_rnd_fast_q;
-(* maxfan = 24 *) logic out_v_dup_q;
-
 wire out_can_load     = ~out_valid_q | resp_ready;
 wire fast_out_free    = b_is_idle_q & out_can_load;
 wire back_out_v_w     = b_is_pack_q | ((bstate == B_RND) & ~need_sh_w);
@@ -1275,9 +1286,29 @@ wire        non_rnd_fprf_we_w = b_is_idle_q ? front_fprf_we_w : (~int_q & ~slow_
 wire [4:0]  non_rnd_fprf_w    = b_is_idle_q ? front_fprf_w    : slow_fprf_w;
 wire        non_rnd_cmp_w     = b_is_idle_q ? front_cmp_w     : 1'b0;
 
-wire hand_s2_to_add   = f_is_s2_q      & (b_is_idle_q | ((b_is_pack_q | b_is_rnd_fast_q) & ~out_v_dup_q));
-wire hand_div_to_norm = f_is_div_end_q & (b_is_idle_q | ((b_is_pack_q | b_is_rnd_fast_q) & ~out_v_dup_q));
-wire hand_arith       = hand_s2_to_add | hand_div_to_norm;
+wire [63:0] nxt_out_result = {
+	b_in_rnd_w ? (rnd_up_n1 ? res_u1[63:32] : res_u0[63:32]) : non_rnd_res_w[63:32],
+	b_in_rnd_w ? (rnd_up_n0 ? res_u1[31:0]  : res_u0[31:0])  : non_rnd_res_w[31:0]
+};
+wire        nxt_out_result_we = b_in_rnd_w ? 1'b1               : non_rnd_res_we_w;
+wire [31:0] nxt_out_fpscr     = b_in_rnd_w ? rnd_fpscr_w        : non_rnd_fpscr_w;
+wire [3:0]  nxt_out_cr        = b_in_rnd_w ? rnd_fpscr_w[31:28] : non_rnd_cr_w;
+wire        nxt_out_fex       = b_in_rnd_w ? rnd_fpscr_w[30]    : non_rnd_fex_w;
+wire [11:0] nxt_out_set12     = b_in_rnd_w ? rnd_set12_w        : non_rnd_set12_w;
+wire        nxt_out_fr        = b_in_rnd_w ? rnd_fr_w           : non_rnd_fr_w;
+wire        nxt_out_fi        = b_in_rnd_w ? rnd_fi_w           : non_rnd_fi_w;
+wire        nxt_out_fprf_we   = b_in_rnd_w ? 1'b1               : non_rnd_fprf_we_w;
+wire [4:0]  nxt_out_fprf      = b_in_rnd_w ? rnd_fprf_w         : non_rnd_fprf_w;
+wire        nxt_out_cmp       = b_in_rnd_w ? 1'b0               : non_rnd_cmp_w;
+
+wire b_handoff_rdy    = b_is_idle_q | ((b_is_pack_q | b_is_rnd_fast_q) & ~out_v_dup_q);
+wire hand_s1_to_add   = f_is_s1_add_q  & b_handoff_rdy;
+wire hand_s2_to_add   = f_is_s2_add_q  & b_handoff_rdy;
+wire hand_s2_to_norm  = f_is_s2_mul_q  & b_handoff_rdy;
+wire hand_div_to_norm = f_is_div_end_q & b_handoff_rdy;
+wire hand_to_add      = hand_s1_to_add | hand_s2_to_add;
+wire hand_to_norm     = hand_s2_to_norm | hand_div_to_norm;
+wire hand_arith       = hand_to_add | hand_to_norm;
 wire signed [14:0] e_win15_n    = $signed({e_win_f[13], e_win_f});
 wire signed [13:0] pre_eprod_n  = od_i_q.algn_only ? (ex_f - 14'sd52) : (ex_f + ey_f);
 wire signed [13:0] pre_ezm108_n = ez_f - 14'sd108;
@@ -1296,8 +1327,8 @@ logic [4:0]  out_fprf;
 logic        out_cmp;
 
 // Reset-free datapath registers
-wire        a_nze_w   = |a[62:52];
-wire        b_nze_w   = |b[62:52];
+wire        a_nze_w   = a_nze_in_w;
+wire        b_nze_w   = b_nze_in_w;
 wire        c_nze_w   = |c[62:52];
 opdec_t     od_in_w;
 assign od_in_w        = decode_op(ctl_op, ctl_single);
@@ -1312,7 +1343,12 @@ wire        c_ef_in_w = (&c[62:57]) & (&c[56:52]);
 (* keep = 1 *) wire c_fn_lo = (|c[25:20]) | (|c[19:14]) | (|c[13:8])  | (|c[7:2])   | (|c[1:0]);
 (* keep = 1 *) wire c_fn_hi = (|c[51:46]) | (|c[45:40]) | (|c[39:34]) | (|c[33:28]) | (|c[27:26]);
 
-// Parallel ADD/SUB and FMA exponent distance (post-mux keeps ctl_op off the 14-bit carry chain)
+// Parallel ADD/SUB (1-LUT 3:2 CSA + 1 carry chain) and FMA exponent distance
+wire [12:0] add_x0 = {2'b00, a[62:52]};
+wire [12:0] add_x1 = {2'b11, ~b[62:52]};
+wire [12:0] add_s1 = add_x0 ^ add_x1 ^ 13'h0039;
+wire [12:0] add_c1 = {(add_x0[11:0] & add_x1[11:0]) | (add_x0[11:0] & 12'h039) | (add_x1[11:0] & 12'h039), 1'b0};
+
 wire [13:0] fma_x0 = {3'b000, a[62:52]};
 wire [13:0] fma_x1 = {3'b000, c[62:52]};
 wire [13:0] fma_x2 = ~{3'b000, b[62:52]};
@@ -1321,9 +1357,34 @@ wire [13:0] fma_c1 = {(fma_x0[12:0] & fma_x1[12:0]) | (fma_x0[12:0] & fma_x2[12:
 wire [13:0] fma_s2 = fma_s1 ^ fma_c1 ^ 14'h3C3A;
 wire [13:0] fma_c2 = {(fma_s1[12:0] & fma_c1[12:0]) | (fma_s1[12:0] & 13'h1C3A) | (fma_c1[12:0] & 13'h1C3A), 1'b0};
 
-wire signed [12:0] edist_add_in_w = $signed({2'b00, a[62:52]}) - $signed({2'b00, b[62:52]}) + 13'sd56;
+(* keep = 1 *) wire signed [12:0] edist_add_in_w = $signed(add_s1 + add_c1);
 wire signed [13:0] edist_fma_in_w = $signed(fma_s2 + fma_c2);
 wire signed [13:0] pre_edist_n    = pre_eprod_n - pre_ezm108_n;
+wire               p_zero_add_in  = od_in_w.rsp | od_in_w.isint;
+wire               pin_z_add_in   = p_zero_add_in | edist_add_in_w[12];
+wire               big_z_add_in   = is_gt163($signed({edist_add_in_w[12], edist_add_in_w}));
+wire [7:0]         sr_add_in_w    = pin_z_add_in ? 8'd0 : (big_z_add_in ? 8'd192 : edist_add_in_w[7:0]);
+wire signed [13:0] ewin_add_in_w  = pin_z_add_in
+                                  ? ($signed({3'b000, b[62:52]}) - 14'sd1183)
+                                  : ($signed({3'b000, a[62:52]}) - 14'sd1127);
+// Fast F_S1 -> B_ADD1 path fires on normal non-zero exponent operands (zero fraction-tree load on sr_f!)
+wire               in_s1_fast_add = od_in_w.algn_only & b_nze_w & ~b_ef_in_w &
+                                    (~od_in_w.use_a | (a_nze_w & ~a_ef_in_w));
+
+// Pre-muxed non-critical r_q sources keep B_ADD1 raw162_w and F_S2 mul_r162_w to a single 5-input LUT6
+wire [161:0] mul_r162_w = {56'd0, p_hi_sum_w, pp_ll[26:0]};
+wire         r_we_w     = (bstate == B_ADD1) | ((bstate == B_ADD2) & add_need_comp_q) |
+                          (bstate == B_LZC2) | hand_to_norm;
+(* keep = 1 *) logic [161:0] r_slow_w;
+always_comb begin
+	if (bstate == B_ADD2)
+		r_slow_w = comp162_w;
+	else if (bstate == B_LZC2)
+		r_slow_w = lzc_fin_w[7] ? {r_q[33:0], 128'd0} :
+		           lzc_fin_w[6] ? {r_q[97:0], 64'd0}  : r_q;
+	else
+		r_slow_w = {d_quo, 105'd0};
+end
 
 // Isolated radix-4 divider remainder (pure 2:1 mux) & mux-free quotient shift register (hardware sclr)
 wire d_is_div1 = (fstate == F_DIV1);
@@ -1361,29 +1422,38 @@ always_ff @(posedge clk) begin
 		my                   <= od_in_w.algn_only ? 53'h10000000000000 : {c_nze_w, c[51:0]};
 		ctl_op_q             <= ctl_op;
 		fpscr_i_q            <= fpscr_in;
+		mz_tz_q              <= tzc53_fn({b_nze_w, b[51:0]});
+		s_p_f                <= (od_in_w.rsp | od_in_w.isint) ? b[63] : a[63];
+		s_z_f                <= (od_in_w.rsp | od_in_w.isint) ? b[63] : (b[63] ^ od_in_w.sub);
+		p_zero_f             <= p_zero_add_in;
+		z_zero_f             <= 1'b0;
+		pin_z_f              <= pin_z_add_in;
+		e_win_f              <= ewin_add_in_w;
+		sr_f                 <= sr_add_in_w;
 	end
 
-	if ((fstate == F_S1) | (fstate == F_PRE_GO2) | (fstate == F_DIV0)) begin
+	if ((fstate == F_IDLE) | ((fstate == F_S1) & ~f_is_s1_add_q) | (fstate == F_PRE_GO2) | (fstate == F_DIV0)) begin
 		z_s1_q <= (fstate == F_DIV0) ? {7'd0, d_sub0_w[53] ? mx : d_sub0_w[52:0]} : zfine_shared_w;
 	end
 
 	if (fstate == F_S1) begin
-		s_p_f      <= (od_w.rsp | od_w.isint | od_w.res_only) ? kb_w.s :
-		              od_w.algn_only ? ka_w.s :
-		              od_w.div       ? (ka_w.s ^ kb_w.s) : s1_s_prod;
-		s_z_f      <= (od_w.rsp | od_w.isint) ? kb_w.s :
-		              od_w.mul_only  ? s1_s_prod : s1_sb_eff;
-		p_zero_f   <= s1_p_zero;
-		z_zero_f   <= s1_z_zero;
-		pin_z_f    <= s1_pin_z;
+		if (~f_is_s1_add_q) begin
+			s_p_f    <= (od_w.rsp | od_w.isint | od_w.res_only) ? kb_w.s :
+			            od_w.algn_only ? ka_w.s :
+			            od_w.div       ? (ka_w.s ^ kb_w.s) : s1_s_prod;
+			s_z_f    <= (od_w.rsp | od_w.isint) ? kb_w.s :
+			            od_w.mul_only  ? s1_s_prod : s1_sb_eff;
+			p_zero_f <= s1_p_zero;
+			z_zero_f <= s1_z_zero;
+			pin_z_f  <= s1_pin_z;
+			e_win_f  <= s1_ewin_w;
+			sr_f     <= s1_sr_w;
+		end
 		if (od_w.res_only)
 			mx <= 53'h10000000000000;
-		mz_tz_q    <= tzc53_fn(mz);
 		ex_f       <= od_w.res_only ? -14'sd52 : a_e_w;
 		ey_f       <= c_e_w;
 		ez_f       <= b_e_w;
-		e_win_f    <= s1_ewin_w;
-		sr_f       <= s1_sr_w;
 		pre_mask_q <= s1_pre_need;
 
 		if (od_w.simple) begin
@@ -1484,17 +1554,24 @@ always_ff @(posedge clk) begin
 		d_cnt <= d_cnt - 5'd1;
 	end
 
-	// Back-end datapath stages
+	// Back-end datapath stages (1-LUT6 r_q D-mux for B_ADD1 raw162_w and F_S2 mul_r162_w)
+	if (r_we_w) begin
+		r_q <= (bstate == B_ADD1) ? raw162_w :
+		       hand_s2_to_norm    ? mul_r162_w : r_slow_w;
+	end
+
 	if (bstate == B_ADD1) begin
-		r_q             <= raw162_w;
 		add_need_comp_q <= add_need_comp_w;
 		r_sign          <= add_need_comp_w ? s_z : s_p;
 		r_sticky        <= zst;
+		if (b1_skip_add2) begin
+			lz_q    <= ~eff_sub ? add_lz_eff       : (add_plz + 8'd1);
+			lz_sh_q <= ~eff_sub ? add_lz_eff[5:0]  : (add_plz[5:0] + 6'd1);
+			rzero_q <= 1'b0;
+		end
 	end
 
 	if (bstate == B_ADD2) begin
-		if (add_need_comp_q)
-			r_q <= comp162_w;
 		if (~eff_sub) begin
 			lz_q    <= add_lz_eff;
 			lz_sh_q <= add_lz_eff[5:0];
@@ -1518,10 +1595,6 @@ always_ff @(posedge clk) begin
 		lz_q    <= lzc_fin_w;
 		lz_sh_q <= lzc_fin_w[5:0];
 		rzero_q <= ~lzc_any_w & ~r_sticky;
-		if (lzc_fin_w[7])
-			r_q <= {r_q[33:0], 128'd0};
-		else if (lzc_fin_w[6])
-			r_q <= {r_q[97:0], 64'd0};
 	end
 
 	// Unconditional norm_top65_q avoids 65-bit 4:1 hold mux; exponent/sticky FFs latch on B_NORM
@@ -1592,13 +1665,13 @@ always_ff @(posedge clk) begin
 
 	if (bstate == B_RND_SPEC2) begin
 		if (int_q)
-			p_hi79_q[63:0] <= {31'h7FFC0000, r_sign & (k_q[31:0] == 32'd0), k_q[31:0]};
+			k_q <= {31'h7FFC0000, r_sign & (k_q[31:0] == 32'd0), k_q[31:0]};
 		else if (rzero_q)
-			p_hi79_q[63:0] <= {res_s_zero, 63'd0};
+			k_q <= {res_s_zero, 63'd0};
 		else if (sp2_is_zero | ni_flush_slow)
-			p_hi79_q[63:0] <= {res_s_norm, 63'd0};
+			k_q <= {res_s_norm, 63'd0};
 		else
-			p_hi79_q[63:0] <= {res_s_norm, sp2_bexp, sp2_frac};
+			k_q <= {res_s_norm, sp2_bexp, sp2_frac};
 		if (sgl_q) begin
 			p_ezero_q   <= 1'b0;
 			p_fzero_q   <= s2_carry | (s2_snorm_q[22:0] == 23'd0);
@@ -1633,7 +1706,7 @@ always_ff @(posedge clk) begin
 		thr_ovf10_q      <= clamp_u9(e_win15_n + (od_i_q.sgl ? 15'sd33  : -15'sd863));
 	end
 
-	if (hand_s2_to_add) begin
+	if (hand_to_add) begin
 		a1_b0_q      <= a0_s2_w[26:0];
 		a1_c0_q      <= a0_s2_w[27];
 		p_hi79_q     <= p_hi79_s2;
@@ -1643,8 +1716,15 @@ always_ff @(posedge clk) begin
 		sr           <= sr_f;
 	end
 
+	if (hand_s2_to_norm) begin
+		r_sign   <= s_p_f;
+		r_sticky <= 1'b0;
+		lz_q     <= 8'd56;
+		lz_sh_q  <= 6'd56;
+		rzero_q  <= 1'b0;
+	end
+
 	if (hand_div_to_norm) begin
-		r_q      <= {d_quo, 105'd0};
 		r_sign   <= s_p_f;
 		r_sticky <= d_rnz_lo | d_rnz_hi;
 		lz_q     <= od_i_q.sgl ? (d_quo[28] ? 8'd28 : 8'd29) : {7'd0, ~d_quo[56]};
@@ -1654,18 +1734,17 @@ always_ff @(posedge clk) begin
 
 	// Decoupled D-input mux (pure registered state selects) and hardware clock-enable out_load_en
 	if (out_load_en) begin
-		out_result[31:0]  <= b_in_rnd_w ? (rnd_up_n0 ? res_u1[31:0]  : res_u0[31:0])  : non_rnd_res_w[31:0];
-		out_result[63:32] <= b_in_rnd_w ? (rnd_up_n1 ? res_u1[63:32] : res_u0[63:32]) : non_rnd_res_w[63:32];
-		out_result_we     <= b_in_rnd_w ? 1'b1                                        : non_rnd_res_we_w;
-		out_fpscr         <= b_in_rnd_w ? rnd_fpscr_w                                 : non_rnd_fpscr_w;
-		out_cr            <= b_in_rnd_w ? rnd_fpscr_w[31:28]                          : non_rnd_cr_w;
-		out_fex           <= b_in_rnd_w ? rnd_fpscr_w[30]                             : non_rnd_fex_w;
-		out_set12         <= b_in_rnd_w ? rnd_set12_w                                 : non_rnd_set12_w;
-		out_fr            <= b_in_rnd_w ? rnd_fr_w                                    : non_rnd_fr_w;
-		out_fi            <= b_in_rnd_w ? rnd_fi_w                                    : non_rnd_fi_w;
-		out_fprf_we       <= b_in_rnd_w ? 1'b1                                        : non_rnd_fprf_we_w;
-		out_fprf          <= b_in_rnd_w ? rnd_fprf_w                                  : non_rnd_fprf_w;
-		out_cmp           <= b_in_rnd_w ? 1'b0                                        : non_rnd_cmp_w;
+		out_result    <= nxt_out_result;
+		out_result_we <= nxt_out_result_we;
+		out_fpscr     <= nxt_out_fpscr;
+		out_cr        <= nxt_out_cr;
+		out_fex       <= nxt_out_fex;
+		out_set12     <= nxt_out_set12;
+		out_fr        <= nxt_out_fr;
+		out_fi        <= nxt_out_fi;
+		out_fprf_we   <= nxt_out_fprf_we;
+		out_fprf      <= nxt_out_fprf;
+		out_cmp       <= nxt_out_cmp;
 	end
 end
 
@@ -1687,7 +1766,11 @@ always_comb begin
 				fstate_n = F_S1;
 		end
 		F_S1: begin
-			if (od_w.simple)
+			if (f_is_s1_add_q) begin
+				if (hand_s1_to_add)
+					fstate_n = F_IDLE;
+			end
+			else if (od_w.simple)
 				fstate_n = fast_out_free ? F_IDLE : F_OUT_WAIT;
 			else if (s1_sp_valid)
 				fstate_n = F_SPEC1;
@@ -1701,7 +1784,7 @@ always_comb begin
 				fstate_n = F_S2;
 		end
 		F_S2: begin
-			if (hand_s2_to_add)
+			if (hand_s2_to_add | hand_s2_to_norm)
 				fstate_n = F_IDLE;
 		end
 		F_SPEC1: begin
@@ -1736,7 +1819,7 @@ always_comb begin
 
 	bstate_n = bstate;
 	case (bstate)
-		B_ADD1:     bstate_n = B_ADD2;
+		B_ADD1:     bstate_n = b1_skip_add2 ? B_NORM : B_ADD2;
 		B_ADD2:     bstate_n = (~eff_sub | sub_z_big | sub_p_big) ? B_NORM : B_LZC1;
 		B_LZC1:     bstate_n = B_LZC2;
 		B_LZC2:     bstate_n = B_NORM;
@@ -1759,9 +1842,9 @@ always_comb begin
 		default: ;
 	endcase
 
-	if (hand_s2_to_add)
+	if (hand_to_add)
 		bstate_n = B_ADD1;
-	else if (hand_div_to_norm)
+	else if (hand_to_norm)
 		bstate_n = B_NORM;
 
 	out_valid_n = out_valid_q;
@@ -1771,18 +1854,25 @@ always_comb begin
 		out_valid_n = 1'b0;
 end
 
-wire f_is_s2_n      = ((fstate == F_S1) & s1_go_s2_w) |
-                      ((fstate == F_PRE_GO2) & ~od_i_q.div & ~od_i_q.rsq) |
-                      (f_is_s2_q & ~hand_s2_to_add);
-wire f_is_div_end_n = ((fstate == F_DIV) & (d_cnt == 5'd0)) |
-                      (f_is_div_end_q & ~hand_div_to_norm);
+wire s2_enter_from_s1  = (fstate == F_S1) & ~f_is_s1_add_q & s1_go_s2_w;
+wire s2_enter_from_pre = (fstate == F_PRE_GO2) & ~od_i_q.div & ~od_i_q.rsq;
+wire f_is_s1_add_n     = ((fstate == F_IDLE) & req_valid & in_s1_fast_add) |
+                         (f_is_s1_add_q & ~hand_s1_to_add);
+wire f_is_s2_add_n     = ((s2_enter_from_s1 | s2_enter_from_pre) & ~od_i_q.mul_only) |
+                         (f_is_s2_add_q & ~hand_s2_to_add);
+wire f_is_s2_mul_n     = ((s2_enter_from_s1 | s2_enter_from_pre) &  od_i_q.mul_only) |
+                         (f_is_s2_mul_q & ~hand_s2_to_norm);
+wire f_is_div_end_n    = ((fstate == F_DIV) & (d_cnt == 5'd0)) |
+                         (f_is_div_end_q & ~hand_div_to_norm);
 
 always_ff @(posedge clk) begin
 	if (reset | flush) begin
 		fstate          <= F_IDLE;
 		bstate          <= B_IDLE;
 		out_valid_q     <= 1'b0;
-		f_is_s2_q       <= 1'b0;
+		f_is_s1_add_q   <= 1'b0;
+		f_is_s2_add_q   <= 1'b0;
+		f_is_s2_mul_q   <= 1'b0;
 		f_is_div_end_q  <= 1'b0;
 		b_is_idle_q     <= 1'b1;
 		b_is_pack_q     <= 1'b0;
@@ -1793,7 +1883,9 @@ always_ff @(posedge clk) begin
 		fstate          <= fstate_n;
 		bstate          <= bstate_n;
 		out_valid_q     <= out_valid_n;
-		f_is_s2_q       <= f_is_s2_n;
+		f_is_s1_add_q   <= f_is_s1_add_n;
+		f_is_s2_add_q   <= f_is_s2_add_n;
+		f_is_s2_mul_q   <= f_is_s2_mul_n;
 		f_is_div_end_q  <= f_is_div_end_n;
 		b_is_idle_q     <= (bstate_n == B_IDLE);
 		b_is_pack_q     <= (bstate_n == B_PACK);
@@ -2061,7 +2153,7 @@ always_comb begin
 	pipe_res_w.is_cmp       = pipe_cmp_out;
 end
 
-// 3:1 CQ head metadata mux (valid for both pop and empty-ring bypass!) + result bypass mux
+// 3:1 CQ head metadata mux + empty-ring direct bypass mux (pipe_resp_valid registers straight into cq_pop_*)
 cq_meta_t cq_hm;
 cq_res_t  cq_hr_fifo, cq_hr;
 always_comb begin
@@ -2140,7 +2232,7 @@ wire pipe_done_fire = pipe_resp_valid & pipe_resp_ready & (im_cnt != 2'd0);
 wire cq_commit_load = cq_do_pop | cq_bypass;
 wire cq_retire_fire = cq_pop_valid & cq_pop_ready;
 
-// Reset-free scalar CQ ring & commit payload registers (0 M10Ks, 0 MLABs, 0 sclr fanout)
+// Reset-free scalar CQ ring & commit payload registers (0 M10Ks, 0 MLABs; cq_pop_free keeps pipe cones off 155-FF ENA)
 always_ff @(posedge clk) begin
 	if (cq_alloc_fire & (cq_alloc_ptr == 2'd0)) cq_m0 <= cq_meta_push_w;
 	if (cq_alloc_fire & (cq_alloc_ptr == 2'd1)) cq_m1 <= cq_meta_push_w;
@@ -2150,7 +2242,7 @@ always_ff @(posedge clk) begin
 	if (cq_fifo_push & (cq_wb_ptr == 2'd1)) cq_r1 <= pipe_res_w;
 	if (cq_fifo_push & (cq_wb_ptr == 2'd2)) cq_r2 <= pipe_res_w;
 
-	if (cq_commit_load) begin
+	if (cq_pop_free) begin
 		cq_pop_pc        <= cq_hm.pc;
 		cq_pop_insn      <= cq_hm.insn;
 		cq_pop_frd       <= cq_hm.frd;
