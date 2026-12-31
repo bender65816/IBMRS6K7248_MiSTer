@@ -715,6 +715,10 @@ module ppc604_id_rf
 	                        wb_fp_c_lo ? wb_in.fpr_wdata[31:0]  : base_fpr_c[31:0]};
 
 	(* keep = 1 *) wire ex_slot_free = ~ex_valid_q | ex_ready;
+	(* keep = 1 *) logic [3:0] ex_slot_b;
+	always_comb begin
+		for (int b = 0; b < 4; b++) ex_slot_b[b] = ~ex_valid_q | ex_ready;
+	end
 
 	// Fast xer_byte_cnt-free & u_seq-adder-free incoming register index wires
 	wire [5:0] rf_in_ra_idx  = seq_skid_v_ra_q  ? seq_skid_uop_q.ra    : id_fast_ra;
@@ -1060,6 +1064,14 @@ module ppc604_id_rf
 	endgenerate
 
 	assign rf_ready = rf_ce_ctl;
+	(* keep = 1 *) logic [3:0] rf_pay_b;
+	(* keep = 1 *) logic [3:0] rf_ctl_b;
+	always_comb begin
+		for (int b = 0; b < 4; b++) begin
+			rf_pay_b[b] = rf_ce_pay;
+			rf_ctl_b[b] = rf_ce_ctl;
+		end
+	end
 
 	// Pre-registered 1-bit XER writers (0 LUTs from rf_uop / ex_pkt_q / seq_skid)
 	wire skid_writes_xer = seq_skid_valid & seq_skid_xer_wr;
@@ -1159,11 +1171,13 @@ module ppc604_id_rf
 		rf_valid <= rf_ce_ctl ? rf_in_valid : (~rf_leave_base | live_pend_gpr | live_pend_fpr);
 
 		rf_pkt.insn <= 32'd0;
-		if (rf_ce_pay) begin
+		if (rf_pay_b[0]) begin
 			rf_pkt.pc         <= rf_in_pkt.pc;
 			rf_pkt.isi_fault  <= rf_in_pkt.isi_fault;
 			rf_pkt.iabr_match <= rf_in_pkt.iabr_match;
 			rf_pkt.pred_pc    <= rf_in_pkt.pred_pc;
+		end
+		if (rf_pay_b[1]) begin
 			rf_pkt.btb_hit    <= rf_in_pkt.btb_hit;
 			rf_pkt.btb_way    <= rf_in_pkt.btb_way;
 			rf_pkt.btb_cnt    <= rf_in_pkt.btb_cnt;
@@ -1176,13 +1190,24 @@ module ppc604_id_rf
 			rf_pkt.cf_bi      <= rf_in_pkt.cf_bi;
 			rf_pkt.cf_bh      <= rf_in_pkt.cf_bh;
 			rf_pkt.cf_tgt     <= rf_in_pkt.cf_tgt;
+		end
+		if (rf_pay_b[2]) begin
 			rf_uop_q          <= strip_dec_insn_fields(rf_in_uop_s);
 		end
 
-		if (rf_ce_ctl) begin
+		if (rf_ctl_b[0]) begin
 			rf_pkt.srr1_info   <= rf_in_pkt.srr1_info & 32'hF800_0000;
 			rf_insn            <= rf_in_insn;
 			rf_zero_uop_q      <= rf_in_zero;
+			rf_illegal         <= rf_in_illegal;
+			rf_first           <= rf_in_first;
+			rf_last            <= rf_in_last;
+			rf_is_mtspr_xer_q  <= seq_skid_valid ? seq_skid_xer_wr : id_fast_is_xer_wr;
+			rf_held            <= 1'b0;
+		end else begin
+			rf_held <= 1'b1;
+		end
+		if (rf_ctl_b[1]) begin
 			rf_ra_odd_q        <= rf_in_ra_idx[0];
 			rf_rb_odd_q        <= rf_in_rb_idx[0];
 			rf_rc_odd_q        <= rf_in_rc_idx[0];
@@ -1197,39 +1222,32 @@ module ppc604_id_rf
 			rf_wb_fra_q        <= rf_in_fra_idx;
 			rf_wb_frb_q        <= rf_in_frb_idx;
 			rf_wb_frc_q        <= rf_in_frc_idx;
+		end
+		if (rf_ctl_b[2]) begin
 			rf_gpr_need_mask_q <= in_gpr_need_mask;
 			rf_fpr_need_mask_q <= in_fpr_need_mask;
+		end
+		if (rf_ctl_b[3]) begin
 			rf_ld_ra_q         <= rf_in_ra_idx[4:0];
 			rf_ld_rb_q         <= rf_in_rb_idx[4:0];
 			rf_ld_rc_q         <= rf_in_rc_idx[4:0];
 			rf_ld_fra_q        <= rf_in_fra_idx;
 			rf_ld_frb_q        <= rf_in_frb_idx;
 			rf_ld_frc_q        <= rf_in_frc_idx;
-			rf_illegal         <= rf_in_illegal;
-			rf_first           <= rf_in_first;
-			rf_last            <= rf_in_last;
-			rf_is_mtspr_xer_q  <= seq_skid_valid ? seq_skid_xer_wr : id_fast_is_xer_wr;
 			rf_chk_ld_ra_q     <= rf_in_ok & in_ldchk_ra & ~rf_in_ra_idx[5];
 			rf_chk_ld_rb_q     <= rf_in_ok & in_ldchk_rb & ~rf_in_rb_idx[5];
 			rf_chk_ld_rc_q     <= rf_in_ok & in_ldchk_rc & ~rf_in_rc_idx[5];
 			rf_chk_fra_q       <= rf_in_ok & in_ldchk_fra;
 			rf_chk_frb_q       <= rf_in_ok & in_ldchk_frb;
 			rf_chk_frc_q       <= rf_in_ok & in_ldchk_frc;
-			rf_held            <= 1'b0;
-		end else begin
-			rf_held <= 1'b1;
 		end
 
-		// RF -> EX Registered Output: payload loads on ex_slot_free (1 LUT)
-		if (ex_slot_free) begin
+		// RF -> EX Registered Output: payload loads on 4-bank ex_slot_b (1 LUT)
+		if (ex_slot_b[0]) begin
 			ex_valid_q          <= rf_can_leave;
 			ex_is_mtspr_xer_q   <= rf_is_mtspr_xer_q;
 			ex_pkt_q.pc         <= rf_pkt.pc;
 			ex_pkt_q.insn       <= rf_insn;
-			ex_pkt_q.dec        <= (rf_illegal | rf_pkt.isi_fault) ? '0 : rf_uop;
-			if (rf_illegal | rf_pkt.isi_fault | ~rf_uop_q.rd_wr) begin
-				ex_pkt_q.dec.rd <= 6'd0;
-			end
 			ex_pkt_q.illegal    <= rf_illegal;
 			ex_pkt_q.first      <= rf_first;
 			ex_pkt_q.last       <= rf_last;
@@ -1238,6 +1256,12 @@ module ppc604_id_rf
 			ex_pkt_q.iabr_match <= rf_pkt.iabr_match;
 			ex_pkt_q.pred_pc    <= rf_pkt.pred_pc;
 			ex_pkt_q.cr_select  <= rf_cr_sel_out;
+		end
+		if (ex_slot_b[1]) begin
+			ex_pkt_q.dec        <= (rf_illegal | rf_pkt.isi_fault) ? '0 : rf_uop;
+			if (rf_illegal | rf_pkt.isi_fault | ~rf_uop_q.rd_wr) begin
+				ex_pkt_q.dec.rd <= 6'd0;
+			end
 			ex_pkt_q.btb_hit    <= rf_pkt.btb_hit;
 			ex_pkt_q.btb_way    <= rf_pkt.btb_way;
 			ex_pkt_q.btb_cnt    <= rf_pkt.btb_cnt;
@@ -1250,10 +1274,14 @@ module ppc604_id_rf
 			ex_pkt_q.cf_bi      <= rf_pkt.cf_bi;
 			ex_pkt_q.cf_bh      <= rf_pkt.cf_bh;
 			ex_pkt_q.cf_tgt     <= rf_pkt.cf_tgt;
+		end
+		if (ex_slot_b[2]) begin
 			ex_pkt_q.op_a       <= ex_op_a_next;
 			ex_pkt_q.op_b       <= ex_op_b_next;
 			ex_pkt_q.op_c       <= ex_op_c_next;
 			ex_pkt_q.rot_mask   <= rf_mask_val;
+		end
+		if (ex_slot_b[3]) begin
 			ex_pkt_q.fop_a      <= rf_fpr_a;
 			ex_pkt_q.fop_b      <= rf_fpr_b;
 			ex_pkt_q.fop_c      <= rf_fpr_c;
