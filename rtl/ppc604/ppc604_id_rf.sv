@@ -227,6 +227,9 @@ module ppc604_id_rf
 	logic        ex_valid_q;
 	rf_to_ex_t   ex_pkt_q;
 
+	// Packed EX-output WB-snoop wires (used when AUTO_SCOREBOARD == 0 to eliminate stale operands under skid stall)
+	logic [63:0] ex_pack_fa_n, ex_pack_fb_n, ex_pack_fc_n;
+
 	// 1024 x 32-bit (mb, me) Rotate-Mask M10K ROM
 	(* ramstyle = "M10K" *) logic [31:0] mask_rom [0:1023];
 	logic [9:0]  mask_rom_addr;
@@ -714,10 +717,10 @@ module ppc604_id_rf
 	wire [63:0] rf_fpr_c = {wb_fp_c_hi ? wb_in.fpr_wdata[63:32] : base_fpr_c[63:32],
 	                        wb_fp_c_lo ? wb_in.fpr_wdata[31:0]  : base_fpr_c[31:0]};
 
-	(* keep = 1 *) wire ex_slot_free = ~ex_valid_q | ex_ready;
-	(* keep = 1 *) logic [3:0] ex_slot_b;
+	wire ex_slot_free = ~ex_valid_q | ex_ready;
+	(* keep = 1 *) logic [7:0] ex_slot_b;
 	always_comb begin
-		for (int b = 0; b < 4; b++) ex_slot_b[b] = ~ex_valid_q | ex_ready;
+		for (int b = 0; b < 8; b++) ex_slot_b[b] = ~ex_valid_q | ex_ready;
 	end
 
 	// Fast xer_byte_cnt-free & u_seq-adder-free incoming register index wires
@@ -1089,13 +1092,93 @@ module ppc604_id_rf
 	wire [4:0]  rf_cr_bi      = rf_pkt.cf ? rf_pkt.cf_bi : rf_insn[20:16];
 	wire [31:0] rf_cr_sel_out = 32'h8000_0000 >> rf_cr_bi;
 
-	assign rf_ex_valid      = ex_valid_q;
-	assign rf_ex_pkt        = ex_pkt_q;
+	// Packed 3x64b EX-output operand snoop when AUTO_SCOREBOARD == 0 (saves 160 FFs & keeps held ex_pkt_q coherent with wb_in!)
+	generate
+		if (!AUTO_SCOREBOARD) begin : gen_ex_pack_snoop
+			wire        ex_w_g0 = wb_in.valid & wb_in.gpr_we0;
+			wire        ex_w_g1 = wb_in.valid & wb_in.gpr_we1;
+			wire        ex_w_fp = wb_in.valid & wb_in.fpr_we;
+			wire        rf_use_b = rf_uop_q.rb_rd & ~rf_uop_q.b_imm;
+			wire        ex_use_b = ex_pkt_q.dec.rb_rd & ~ex_pkt_q.dec.b_imm;
+			wire [5:0]  ex_h_rb  = (ex_pkt_q.insn[31:26] == 6'd20) ? {1'b0, ex_pkt_q.insn[20:16]} : {1'b0, ex_pkt_q.insn[15:11]};
+			wire [4:0]  ex_h_fra = ex_pkt_q.insn[20:16];
+			wire [4:0]  ex_h_frc = ex_pkt_q.insn[10:6];
+
+			(* keep = 1 *) wire p_fa_fp = ex_slot_free
+				? (rf_uop_q.fra_rd     & ex_w_fp & (wb_in.fpr_rd  == rf_wb_fra_q))
+				: (ex_pkt_q.dec.fra_rd & ex_w_fp & (wb_in.fpr_rd  == ex_h_fra));
+			(* keep = 1 *) wire p_fa_a1 = ex_slot_free
+				? (rf_uop_q.ra_rd      & ex_w_g1 & (wb_in.gpr_rd1 == rf_wb_ex_ra_q))
+				: (ex_pkt_q.dec.ra_rd  & ex_w_g1 & (wb_in.gpr_rd1 == ex_pkt_q.dec.ra));
+			(* keep = 1 *) wire p_fa_a0 = ex_slot_free
+				? (rf_uop_q.ra_rd      & ex_w_g0 & (wb_in.gpr_rd0 == rf_wb_ex_ra_q))
+				: (ex_pkt_q.dec.ra_rd  & ex_w_g0 & (wb_in.gpr_rd0 == ex_pkt_q.dec.ra));
+			(* keep = 1 *) wire p_fa_b1 = ex_slot_free
+				? (rf_use_b            & ex_w_g1 & (wb_in.gpr_rd1 == rf_wb_ex_rb_q))
+				: (ex_use_b            & ex_w_g1 & (wb_in.gpr_rd1 == ex_h_rb));
+			(* keep = 1 *) wire p_fa_b0 = ex_slot_free
+				? (rf_use_b            & ex_w_g0 & (wb_in.gpr_rd0 == rf_wb_ex_rb_q))
+				: (ex_use_b            & ex_w_g0 & (wb_in.gpr_rd0 == ex_h_rb));
+
+			(* keep = 1 *) wire p_fb_fp = ex_slot_free
+				? (rf_uop_q.frb_rd     & ex_w_fp & (wb_in.fpr_rd  == rf_wb_frb_q))
+				: (ex_pkt_q.dec.frb_rd & ex_w_fp & (wb_in.fpr_rd  == ex_pkt_q.dec.frb));
+			(* keep = 1 *) wire p_fb_c1 = ex_slot_free
+				? (rf_uop_q.rc_rd      & ex_w_g1 & (wb_in.gpr_rd1 == rf_wb_ex_rc_q))
+				: (ex_pkt_q.dec.rc_rd  & ex_w_g1 & (wb_in.gpr_rd1 == ex_pkt_q.dec.rc));
+			(* keep = 1 *) wire p_fb_c0 = ex_slot_free
+				? (rf_uop_q.rc_rd      & ex_w_g0 & (wb_in.gpr_rd0 == rf_wb_ex_rc_q))
+				: (ex_pkt_q.dec.rc_rd  & ex_w_g0 & (wb_in.gpr_rd0 == ex_pkt_q.dec.rc));
+
+			(* keep = 1 *) wire p_fc_fp = ex_slot_free
+				? (rf_uop_q.frc_rd     & ex_w_fp & (wb_in.fpr_rd  == rf_wb_frc_q))
+				: (ex_pkt_q.dec.frc_rd & ex_w_fp & (wb_in.fpr_rd  == ex_h_frc));
+
+			wire        p_fa_lo_v = p_fa_fp | p_fa_a1 | p_fa_a0;
+			wire [31:0] p_fa_lo_w = p_fa_fp ? wb_in.fpr_wdata[31:0]  : (p_fa_a1 ? wb_in.gpr_wdata1 : wb_in.gpr_wdata0);
+			wire [31:0] p_fa_lo_b = ex_slot_b[5] ? (rf_uop_q.fra_rd ? base_fpr_a[31:0]  : raw_ex_op_a) : ex_pkt_q.fop_a[31:0];
+
+			wire        p_fa_hi_v = p_fa_fp | p_fa_b1 | p_fa_b0;
+			wire [31:0] p_fa_hi_w = p_fa_fp ? wb_in.fpr_wdata[63:32] : (p_fa_b1 ? wb_in.gpr_wdata1 : wb_in.gpr_wdata0);
+			wire [31:0] p_fa_hi_b = ex_slot_b[5] ? (rf_uop_q.fra_rd ? base_fpr_a[63:32] : raw_ex_op_b) : ex_pkt_q.fop_a[63:32];
+
+			wire        p_fb_lo_v = p_fb_fp | p_fb_c1 | p_fb_c0;
+			wire [31:0] p_fb_lo_w = p_fb_fp ? wb_in.fpr_wdata[31:0]  : (p_fb_c1 ? wb_in.gpr_wdata1 : wb_in.gpr_wdata0);
+			wire [31:0] p_fb_lo_b = ex_slot_b[6] ? (rf_uop_q.rc_rd  ? base_gpr_c        : base_fpr_b[31:0]) : ex_pkt_q.fop_b[31:0];
+
+			wire [31:0] p_fc_hi_b = ex_slot_b[7] ? ((rf_uop_q.unit == UNIT_FPU) ? base_fpr_c[63:32] : rf_mask_val) : ex_pkt_q.fop_c[63:32];
+
+			assign ex_pack_fa_n = {p_fa_hi_v ? p_fa_hi_w : p_fa_hi_b,
+			                       p_fa_lo_v ? p_fa_lo_w : p_fa_lo_b};
+			assign ex_pack_fb_n = {p_fb_fp ? wb_in.fpr_wdata[63:32] : (ex_slot_b[6] ? base_fpr_b[63:32] : ex_pkt_q.fop_b[63:32]),
+			                       p_fb_lo_v ? p_fb_lo_w : p_fb_lo_b};
+			assign ex_pack_fc_n = {p_fc_fp ? wb_in.fpr_wdata[63:32] : p_fc_hi_b,
+			                       p_fc_fp ? wb_in.fpr_wdata[31:0]  : (ex_slot_b[7] ? base_fpr_c[31:0]  : ex_pkt_q.fop_c[31:0])};
+		end else begin : gen_ex_pack_unused
+			assign ex_pack_fa_n = 64'd0;
+			assign ex_pack_fb_n = 64'd0;
+			assign ex_pack_fc_n = 64'd0;
+		end
+	endgenerate
+
+	assign rf_ex_valid = ex_valid_q;
+	always_comb begin
+		rf_ex_pkt = ex_pkt_q;
+		if (!AUTO_SCOREBOARD) begin
+			rf_ex_pkt.op_a      = ex_pkt_q.fop_a[31:0];
+			rf_ex_pkt.op_b      = ex_pkt_q.fop_a[63:32];
+			rf_ex_pkt.op_c      = ex_pkt_q.fop_b[31:0];
+			rf_ex_pkt.rot_mask  = ex_pkt_q.fop_c[63:32];
+			rf_ex_pkt.cr_select = 32'd0;
+		end
+	end
 	assign pmu_hazard_stall = rf_valid & ex_slot_free & rf_hazard;
 
 	// Unused shallow outputs kept lint-clean
 	wire _unused_seq = &{1'b0, PKG_ANCHOR, seq_next_ra, seq_next_rc, rf_in_rd_idx, in_ldchk_frd,
 	                     ex_ld_gpr_v, d1_ld_gpr_v, d2_ld_gpr_v, ex_ld_fpr_v, d1_ld_fpr_v, d2_ld_fpr_v,
+	                     ex_op_a_next, ex_op_b_next, ex_op_c_next, rf_cr_sel_out,
+	                     ex_pack_fa_n, ex_pack_fb_n, ex_pack_fc_n, ex_slot_b[4:3],
 	                     id_pkt.insn, seq_skid_pkt.insn, rf_pkt.insn};
 
 	// Pipeline Registers (100% reset-free wide data payloads)
@@ -1242,7 +1325,7 @@ module ppc604_id_rf
 			rf_chk_frc_q       <= rf_in_ok & in_ldchk_frc;
 		end
 
-		// RF -> EX Registered Output: payload loads on 4-bank ex_slot_b (1 LUT)
+		// RF -> EX Registered Output: payload loads on 8-bank ex_slot_b (1 LUT2, <=80 FFs/bank)
 		if (ex_slot_b[0]) begin
 			ex_valid_q          <= rf_can_leave;
 			ex_is_mtspr_xer_q   <= rf_is_mtspr_xer_q;
@@ -1255,13 +1338,16 @@ module ppc604_id_rf
 			ex_pkt_q.srr1_info  <= rf_pkt.srr1_info & 32'hF800_0000;
 			ex_pkt_q.iabr_match <= rf_pkt.iabr_match;
 			ex_pkt_q.pred_pc    <= rf_pkt.pred_pc;
-			ex_pkt_q.cr_select  <= rf_cr_sel_out;
+			if (AUTO_SCOREBOARD)
+				ex_pkt_q.cr_select <= rf_cr_sel_out;
 		end
 		if (ex_slot_b[1]) begin
 			ex_pkt_q.dec        <= (rf_illegal | rf_pkt.isi_fault) ? '0 : rf_uop;
 			if (rf_illegal | rf_pkt.isi_fault | ~rf_uop_q.rd_wr) begin
 				ex_pkt_q.dec.rd <= 6'd0;
 			end
+		end
+		if (ex_slot_b[2]) begin
 			ex_pkt_q.btb_hit    <= rf_pkt.btb_hit;
 			ex_pkt_q.btb_way    <= rf_pkt.btb_way;
 			ex_pkt_q.btb_cnt    <= rf_pkt.btb_cnt;
@@ -1275,16 +1361,28 @@ module ppc604_id_rf
 			ex_pkt_q.cf_bh      <= rf_pkt.cf_bh;
 			ex_pkt_q.cf_tgt     <= rf_pkt.cf_tgt;
 		end
-		if (ex_slot_b[2]) begin
-			ex_pkt_q.op_a       <= ex_op_a_next;
-			ex_pkt_q.op_b       <= ex_op_b_next;
-			ex_pkt_q.op_c       <= ex_op_c_next;
-			ex_pkt_q.rot_mask   <= rf_mask_val;
-		end
-		if (ex_slot_b[3]) begin
-			ex_pkt_q.fop_a      <= rf_fpr_a;
-			ex_pkt_q.fop_b      <= rf_fpr_b;
-			ex_pkt_q.fop_c      <= rf_fpr_c;
+		if (AUTO_SCOREBOARD) begin
+			if (ex_slot_b[3]) begin
+				ex_pkt_q.op_a       <= ex_op_a_next;
+				ex_pkt_q.op_b       <= ex_op_b_next;
+			end
+			if (ex_slot_b[4]) begin
+				ex_pkt_q.op_c       <= ex_op_c_next;
+				ex_pkt_q.rot_mask   <= rf_mask_val;
+			end
+			if (ex_slot_b[5]) begin
+				ex_pkt_q.fop_a      <= rf_fpr_a;
+			end
+			if (ex_slot_b[6]) begin
+				ex_pkt_q.fop_b      <= rf_fpr_b;
+			end
+			if (ex_slot_b[7]) begin
+				ex_pkt_q.fop_c      <= rf_fpr_c;
+			end
+		end else begin
+			ex_pkt_q.fop_a <= ex_pack_fa_n;
+			ex_pkt_q.fop_b <= ex_pack_fb_n;
+			ex_pkt_q.fop_c <= ex_pack_fc_n;
 		end
 
 		if (reset | flush) begin
