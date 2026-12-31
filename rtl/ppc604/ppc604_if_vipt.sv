@@ -468,9 +468,9 @@ module ppc604_if_vipt
 	logic [7:0]            itt_c_tag_q;
 	logic [29:0]           itt_c_tgt_q;
 
-	// 2-Entry Fetch Queue + if2_out_pkt_q (3 total slots, 1-LUT output mux, 0 IF2 fq_ready feedback)
+	// 2-Entry Fetch Queue + if2_out_pkt_q (3 total slots, 1-LUT output mux, 1.0-IPC steady-state fetch!)
 	wire [2:0] fq_inflight = {1'b0, fq_count} + {2'd0, s1_valid} + {2'd0, if2_valid} + {2'd0, if2_out_valid_q};
-	wire       fq_full     = (fq_inflight >= 3'd3);
+	wire       fq_full     = (fq_inflight >= 3'd3) & ~(fq_valid & fq_ready);
 	assign fq_out_hold = if2_out_valid_q & fq_count[1];
 	assign fq_valid    = (fq_count != 2'd0) | if2_out_valid_q;
 	assign fq_pkt      = (fq_count != 2'd0) ? fq_mem[fq_head] : if2_out_pkt_q;

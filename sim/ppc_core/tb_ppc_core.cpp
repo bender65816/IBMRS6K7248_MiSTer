@@ -89,8 +89,10 @@ public:
 	uint32_t snoop_skip_line  = 0xFFFFFFFFu;
 
 	// Counters
-	uint64_t cycles  = 0;
-	uint64_t retired = 0;
+	uint64_t cycles         = 0;
+	uint64_t retired        = 0;
+	uint32_t last_ret_pc    = 0;
+	bool     last_ret_valid = false;
 
 	CoreHarness() : dut(std::make_unique<Vppc604_core>()), ram(RAM_SIZE, 0), rom(ROM_SIZE, 0xFF) {}
 
@@ -157,6 +159,8 @@ public:
 		snoops_done    = 0;
 		cycles         = 0;
 		retired        = 0;
+		last_ret_pc    = 0;
+		last_ret_valid = false;
 
 		dut->clk          = 0;
 		dut->reset        = 1;
@@ -310,7 +314,9 @@ public:
 		dut->eval();
 
 		bool ack_snoop = (dut->snoop_req && dut->snoop_ack);
-		if (dut->trace_valid && dut->trace_last) {
+		last_ret_valid = (dut->trace_valid && dut->trace_last);
+		if (last_ret_valid) {
+			last_ret_pc = dut->trace_pc;
 			retired += dut->trace_fold ? 2u : 1u;
 		}
 
@@ -1192,6 +1198,690 @@ public:
 		}
 		return true;
 	}
+
+	// =========================================================================
+	// Suite 8: Directed IPC Upgrades & Precise Exception Stress (Tracks 1-4)
+	// Verifies:
+	//   8.1 Track 2: 0-bubble Fast-IS ALU/Logic/EXTS/CMP/CA/CR/LR/CTR + mflr/mfctr
+	//   8.2 Track 3: 1.0-IPC L1D streaming + D2->EX load-use + offset-0 ptr chase + lfd
+	//   8.3 Track 4a: Early D1A redirect + faulting-load poison safety + mid-loop ext_irq
+	//   8.4 Track 4b: 1-uop update loads/stores + faulting lwzu/stwu rA-untouched DSI
+	//   8.5 Track 1: FPU CQ non-blocking overlap, younger 0x0300 DSI draining CQ (CR1/FPR/FPSCR),
+	//                younger mispredict survival, WAW lfd>fdiv, fcmpu+bgt, mffs, MSR[FE0] 0x0700
+	// =========================================================================
+	bool run_ipc_upgrade_tests() {
+		std::printf("\n=== [IPC_UPGRADES] Tracks 1-4 Functional, IPC & Precise-Exception Verification ===\n");
+
+		auto op_addi  = [](uint32_t d, uint32_t a, int16_t imm)  { return (14u << 26) | (d << 21) | (a << 16) | (uint32_t(imm) & 0xFFFFu); };
+		auto op_addis = [](uint32_t d, uint32_t a, int16_t imm)  { return (15u << 26) | (d << 21) | (a << 16) | (uint32_t(imm) & 0xFFFFu); };
+		auto op_ori   = [](uint32_t a, uint32_t s, uint16_t imm) { return (24u << 26) | (s << 21) | (a << 16) | imm; };
+		auto op_cmpi  = [](uint32_t bf, uint32_t a, int16_t imm) { return (11u << 26) | (bf << 23) | (a << 16) | (uint32_t(imm) & 0xFFFFu); };
+		auto op_add   = [](uint32_t d, uint32_t a, uint32_t b, bool rc = false) { return (31u << 26) | (d << 21) | (a << 16) | (b << 11) | (266u << 1) | (rc ? 1u : 0u); };
+		auto op_addc  = [](uint32_t d, uint32_t a, uint32_t b)   { return (31u << 26) | (d << 21) | (a << 16) | (b << 11) | (10u << 1); };
+		auto op_adde  = [](uint32_t d, uint32_t a, uint32_t b)   { return (31u << 26) | (d << 21) | (a << 16) | (b << 11) | (138u << 1); };
+		auto op_subf  = [](uint32_t d, uint32_t a, uint32_t b)   { return (31u << 26) | (d << 21) | (a << 16) | (b << 11) | (40u << 1); };
+		auto op_subfc = [](uint32_t d, uint32_t a, uint32_t b)   { return (31u << 26) | (d << 21) | (a << 16) | (b << 11) | (8u << 1); };
+		auto op_subfe = [](uint32_t d, uint32_t a, uint32_t b)   { return (31u << 26) | (d << 21) | (a << 16) | (b << 11) | (136u << 1); };
+		auto op_xor   = [](uint32_t a, uint32_t s, uint32_t b)   { return (31u << 26) | (s << 21) | (a << 16) | (b << 11) | (316u << 1); };
+		auto op_andc  = [](uint32_t a, uint32_t s, uint32_t b)   { return (31u << 26) | (s << 21) | (a << 16) | (b << 11) | (60u << 1); };
+		auto op_or    = [](uint32_t a, uint32_t s, uint32_t b)   { return (31u << 26) | (s << 21) | (a << 16) | (b << 11) | (444u << 1); };
+		auto op_extsb = [](uint32_t a, uint32_t s)               { return (31u << 26) | (s << 21) | (a << 16) | (954u << 1); };
+		auto op_extsh = [](uint32_t a, uint32_t s)               { return (31u << 26) | (s << 21) | (a << 16) | (922u << 1); };
+		auto op_lwz   = [](uint32_t d, uint32_t a, int16_t disp) { return (32u << 26) | (d << 21) | (a << 16) | (uint32_t(disp) & 0xFFFFu); };
+		auto op_lwzu  = [](uint32_t d, uint32_t a, int16_t disp) { return (33u << 26) | (d << 21) | (a << 16) | (uint32_t(disp) & 0xFFFFu); };
+		auto op_lbzu  = [](uint32_t d, uint32_t a, int16_t disp) { return (35u << 26) | (d << 21) | (a << 16) | (uint32_t(disp) & 0xFFFFu); };
+		auto op_stw   = [](uint32_t s, uint32_t a, int16_t disp) { return (36u << 26) | (s << 21) | (a << 16) | (uint32_t(disp) & 0xFFFFu); };
+		auto op_stwu  = [](uint32_t s, uint32_t a, int16_t disp) { return (37u << 26) | (s << 21) | (a << 16) | (uint32_t(disp) & 0xFFFFu); };
+		auto op_stbu  = [](uint32_t s, uint32_t a, int16_t disp) { return (39u << 26) | (s << 21) | (a << 16) | (uint32_t(disp) & 0xFFFFu); };
+		auto op_lhzu  = [](uint32_t d, uint32_t a, int16_t disp) { return (41u << 26) | (d << 21) | (a << 16) | (uint32_t(disp) & 0xFFFFu); };
+		auto op_lhau  = [](uint32_t d, uint32_t a, int16_t disp) { return (43u << 26) | (d << 21) | (a << 16) | (uint32_t(disp) & 0xFFFFu); };
+		auto op_lfd   = [](uint32_t d, uint32_t a, int16_t disp) { return (50u << 26) | (d << 21) | (a << 16) | (uint32_t(disp) & 0xFFFFu); };
+		auto op_lfdu  = [](uint32_t d, uint32_t a, int16_t disp) { return (51u << 26) | (d << 21) | (a << 16) | (uint32_t(disp) & 0xFFFFu); };
+		auto op_stfd  = [](uint32_t s, uint32_t a, int16_t disp) { return (54u << 26) | (s << 21) | (a << 16) | (uint32_t(disp) & 0xFFFFu); };
+		auto op_stfdu = [](uint32_t s, uint32_t a, int16_t disp) { return (55u << 26) | (s << 21) | (a << 16) | (uint32_t(disp) & 0xFFFFu); };
+		auto op_lwzux = [](uint32_t d, uint32_t a, uint32_t b)   { return (31u << 26) | (d << 21) | (a << 16) | (b << 11) | (55u << 1); };
+		auto op_stwux = [](uint32_t s, uint32_t a, uint32_t b)   { return (31u << 26) | (s << 21) | (a << 16) | (b << 11) | (183u << 1); };
+		auto op_mtspr = [](uint32_t spr, uint32_t s) {
+			uint32_t sp = ((spr & 0x1Fu) << 5) | ((spr >> 5) & 0x1Fu);
+			return (31u << 26) | (s << 21) | (sp << 11) | (467u << 1);
+		};
+		auto op_mfspr = [](uint32_t d, uint32_t spr) {
+			uint32_t sp = ((spr & 0x1Fu) << 5) | ((spr >> 5) & 0x1Fu);
+			return (31u << 26) | (d << 21) | (sp << 11) | (339u << 1);
+		};
+		auto op_mfcr   = [](uint32_t d) { return (31u << 26) | (d << 21) | (19u << 1); };
+		auto op_mtcrf  = [](uint32_t crm, uint32_t s) { return (31u << 26) | (s << 21) | ((crm & 0xFFu) << 12) | (144u << 1); };
+		auto op_mfmsr  = [](uint32_t d) { return (31u << 26) | (d << 21) | (83u << 1); };
+		auto op_mtmsr  = [](uint32_t s) { return (31u << 26) | (s << 21) | (146u << 1); };
+		auto op_isync  = []() { return (19u << 26) | (150u << 1); };
+		auto op_sync   = []() { return (31u << 26) | (598u << 1); };
+		auto op_rfi    = []() { return (19u << 26) | (50u << 1); };
+		auto op_blr    = []() { return (19u << 26) | (20u << 21) | (16u << 1); };
+		auto op_b      = [](int32_t rel, bool lk = false) { return (18u << 26) | (uint32_t(rel) & 0x03FFFFFCu) | (lk ? 1u : 0u); };
+		auto op_bc     = [](uint32_t bo, uint32_t bi, int16_t rel) { return (16u << 26) | (bo << 21) | (bi << 16) | (uint32_t(rel) & 0xFFFCu); };
+		auto op_fdiv   = [](uint32_t d, uint32_t a, uint32_t b, bool rc = false) { return (63u << 26) | (d << 21) | (a << 16) | (b << 11) | (18u << 1) | (rc ? 1u : 0u); };
+		auto op_fadd   = [](uint32_t d, uint32_t a, uint32_t b, bool rc = false) { return (63u << 26) | (d << 21) | (a << 16) | (b << 11) | (21u << 1) | (rc ? 1u : 0u); };
+		auto op_fcmpu  = [](uint32_t bf, uint32_t a, uint32_t b) { return (63u << 26) | (bf << 23) | (a << 16) | (b << 11) | (0u << 1); };
+		auto op_mffs   = [](uint32_t d) { return (63u << 26) | (d << 21) | (583u << 1); };
+		auto op_mtfsf  = [](uint32_t fm, uint32_t b) { return (63u << 26) | ((fm & 0xFFu) << 17) | (b << 11) | (711u << 1); };
+		auto op_mtfsb1 = [](uint32_t crbd) { return (63u << 26) | (crbd << 21) | (38u << 1); };
+
+		auto wr_u64 = [&](uint32_t addr, uint64_t val) {
+			wr_ram32(addr,     uint32_t(val >> 32));
+			wr_ram32(addr + 4, uint32_t(val & 0xFFFFFFFFu));
+		};
+		auto rd_u64 = [&](uint32_t addr) {
+			return (uint64_t(rd_ram32(addr)) << 32) | uint64_t(rd_ram32(addr + 4));
+		};
+		auto dbl_bits = [](double d) {
+			uint64_t u = 0;
+			std::memcpy(&u, &d, sizeof(u));
+			return u;
+		};
+		auto setup_boot = [&](uint32_t entry_pc) {
+			clear_ram();
+			std::fill(rom.begin(), rom.end(), 0xFF);
+			auto emit_rom = [&](uint32_t &off, uint32_t insn) { put_rom_word(off, insn); off += 4; };
+			uint32_t o = 0x100;
+			emit_rom(o, op_ori(4, 0, 0x1FFF)); // BAT0U: 256MB @ 0x00000000, Vs=1, Vp=1 (0x40000000 unmapped -> DSI!)
+			emit_rom(o, op_ori(5, 0, 0x0012)); // BAT0L: W=0, I=0, M=1, PP=2
+			emit_rom(o, op_mtspr(528, 4)); emit_rom(o, op_mtspr(529, 5));
+			emit_rom(o, op_mtspr(536, 4)); emit_rom(o, op_mtspr(537, 5));
+			emit_rom(o, op_ori(6, 0, 0xCC00)); // HID0: ICE|DCE|ICFI|DCFI
+			emit_rom(o, op_mtspr(1008, 6));
+			emit_rom(o, op_sync());
+			emit_rom(o, op_isync());
+			emit_rom(o, op_ori(16, 0, uint16_t(entry_pc)));
+			emit_rom(o, op_ori(17, 0, 0x3030)); // FP|ME|IR|DR, IP=0, FE0=0, FE1=0
+			emit_rom(o, op_mtspr(26, 16));
+			emit_rom(o, op_mtspr(27, 17));
+			emit_rom(o, op_rfi());
+
+			// Warmup loop past 1024-cycle cold BTB sweep at 0x3F00 -> entry_pc (400 iters > 1024 cyc even at 1.0 IPC!)
+			wr_ram32(0x3F00, op_addi(15, 0, 400));
+			wr_ram32(0x3F04, op_addi(15, 15, -1));
+			wr_ram32(0x3F08, op_cmpi(0, 15, 0));
+			wr_ram32(0x3F0C, op_bc(4, 2, -8));
+			wr_ram32(0x3F10, op_b(int32_t(entry_pc) - 0x3F10));
+			// Boot jumps to 0x3F00 first
+			put_rom_word(0x100 + 10 * 4, op_ori(16, 0, 0x3F00));
+		};
+		auto run_until_pc = [&](uint32_t stop_pc, uint32_t mark_start_pc, uint32_t mark_end_pc,
+		                        uint64_t &win_cyc, uint64_t &win_ret,
+		                        uint32_t irq_pc = 0xFFFFFFFFu, int max_cyc = 30000) -> bool {
+			lat_min        = 1;
+			lat_max        = 1;
+			snoop_rate     = 0;
+			snoop_allow_we = false;
+			reset_cpu(true, 0x4);
+			bool in_win = false, done = false, irq_armed = (irq_pc != 0xFFFFFFFFu);
+			uint64_t c0 = 0, r0 = 0;
+			win_cyc = 0; win_ret = 0;
+			for (int i = 0; i < max_cyc; i++) {
+				tick();
+				if (last_ret_valid) {
+					if (irq_armed && last_ret_pc == irq_pc) {
+						dut->ext_irq = 1;
+						irq_armed = false;
+					}
+					if (last_ret_pc == 0x0500u) {
+						dut->ext_irq = 0;
+					}
+					if (!in_win && last_ret_pc == mark_start_pc) {
+						in_win = true; c0 = cycles; r0 = retired;
+					} else if (in_win && last_ret_pc == mark_end_pc) {
+						win_cyc = cycles - c0; win_ret = retired - r0; in_win = false;
+					}
+					if (last_ret_pc == stop_pc) {
+						done = true; break;
+					}
+				}
+			}
+			dut->ext_irq = 0;
+			if (!done) return false;
+			// Drain dirty L1D lines via directed snoop for RAM reads
+			for (uint32_t a = 0x2000; a < 0x2400; a += 32) {
+				if (!issue_directed_snoop(a, false)) return false;
+			}
+			return true;
+		};
+
+		bool all_sub_ok = true;
+		// ---------------------------------------------------------------------
+		// 8.1 Track 2: 0-Bubble Fast-IS ALU/Logic/EXTS/CMP/CA/CR/LR/CTR + mflr/mfctr
+		// ---------------------------------------------------------------------
+		{
+			setup_boot(0x4000);
+			uint32_t pc = 0x4000;
+			auto em = [&](uint32_t insn) { wr_ram32(pc, insn); pc += 4; };
+			// Seed values
+			em(op_addi(3, 0, 17));      // r3 = 17
+			em(op_addi(4, 0, 5));       // r4 = 5
+			em(op_addi(5, 0, -3));      // r5 = -3 (0xFFFFFFFD)
+			em(op_addi(6, 0, 0x00FF));  // r6 = 0xFF
+			em(op_addi(7, 0, 16));      // loop count = 16 (warmup pass + measured pass)
+			// Run 2 identical 16-iteration passes: pass 1 warms L1I/BTB, pass 2 measures warm CPI!
+			em(op_addi(12, 0, 2));      // outer pass = 2
+			uint32_t outer = pc;
+			em(op_addi(7, 0, 16));
+			uint32_t m_beg = pc;
+			uint32_t loop_pc = pc;
+			em(op_addi(3, 3, 3));       // r3 += 3
+			em(op_add(3, 3, 4));        // r3 += r4 (0-bubble RAW!)
+			em(op_subf(3, 4, 3));       // r3 -= r4 (0-bubble RAW!)
+			em(op_xor(3, 3, 5));        // r3 ^= r5
+			em(op_andc(8, 3, 6));       // r8 = r3 & ~0xFF
+			em(op_or(3, 8, 4));         // r3 = r8 | 5
+			em(op_extsb(9, 3));         // r9 = sext8(r3)
+			em(op_extsh(10, 9));        // r10 = sext16(r9)
+			em(op_addc(11, 3, 5));      // CA from addc
+			em(op_adde(11, 11, 10));    // uses CA immediately (0-bubble CA!)
+			em(op_subfc(13, 4, 11));    // CA from subfc
+			em(op_subfe(3, 13, 3));     // uses CA immediately (0-bubble CA!)
+			em(op_addi(7, 7, -1));
+			em(op_cmpi(0, 7, 0));       // 0-bubble CMP -> CR0!
+			em(op_bc(4, 2, int16_t(int32_t(loop_pc) - int32_t(pc)))); // bne loop_pc
+			uint32_t m_end = pc;
+			// Test bl -> mflr -> addi -> blr and mtctr -> mfctr -> bdnz
+			uint32_t call_pc = pc;
+			em(op_b(0x4100 - int32_t(pc), true)); // bl 0x4100
+			em(op_addi(14, 0, 4));
+			em(op_mtspr(9, 14));        // mtctr r14 (0-bubble CTR!)
+			em(op_mfspr(18, 9));        // mfctr r18 (0-bubble fast-IS mfctr! == 4)
+			uint32_t ctr_lp = pc;
+			em(op_addi(18, 18, 1));     // +4 iterations -> 8
+			em(op_bc(16, 0, int16_t(int32_t(ctr_lp) - int32_t(pc)))); // bdnz
+			em(op_addi(12, 12, -1));
+			em(op_cmpi(0, 12, 0));
+			em(op_bc(4, 2, int16_t(int32_t(outer) - int32_t(pc))));
+			em(op_stw(3,  0, 0x2000));
+			em(op_stw(18, 0, 0x2004));
+			em(op_stw(19, 0, 0x2008)); // mflr result from subroutine
+			em(op_sync());
+			uint32_t stop_pc = pc;
+			em(op_b(0));
+
+			// Subroutine at 0x4100: mflr r19; addi r19, r19, 0x10; blr (tests 0-bubble bl -> mflr -> addi!)
+			wr_ram32(0x4100, op_mfspr(19, 8));
+			wr_ram32(0x4104, op_addi(19, 19, 0x10));
+			wr_ram32(0x4108, op_blr());
+
+			// Golden C reference for the 2*16 = 32 iterations
+			uint32_t gr3 = 17, gr4 = 5, gr5 = 0xFFFFFFFDu, gr6 = 0xFFu;
+			for (int it = 0; it < 32; it++) {
+				gr3 = gr3 + 3u;
+				gr3 = gr3 + gr4;
+				gr3 = gr3 - gr4;
+				gr3 = gr3 ^ gr5;
+				uint32_t gr8 = gr3 & ~gr6;
+				gr3 = gr8 | gr4;
+				uint32_t gr9 = uint32_t(int32_t(int8_t(gr3 & 0xFFu)));
+				uint32_t gr10 = uint32_t(int32_t(int16_t(gr9 & 0xFFFFu)));
+				uint64_t s1 = uint64_t(gr3) + uint64_t(gr5);
+				uint32_t gr11 = uint32_t(s1);
+				uint32_t ca1 = uint32_t(s1 >> 32);
+				gr11 = gr11 + gr10 + ca1;
+				uint64_t s2 = uint64_t(~gr4) + uint64_t(gr11) + 1ull;
+				uint32_t gr13 = uint32_t(s2);
+				uint32_t ca2 = uint32_t(s2 >> 32);
+				gr3 = (~gr13) + gr3 + ca2;
+			}
+			// Measure the 2nd (warm L1I/BTB) pass of [m_beg..m_end]
+			lat_min = 1; lat_max = 1; snoop_rate = 0; snoop_allow_we = false;
+			reset_cpu(true, 0x4);
+			uint64_t c0 = 0, r0 = 0, wcyc = 0, wret = 0;
+			int end_cnt = 0;
+			bool done = false;
+			for (int i = 0; i < 30000; i++) {
+				tick();
+				if (last_ret_valid) {
+					if (last_ret_pc == m_beg && end_cnt == 1 && c0 == 0) { c0 = cycles; r0 = retired; }
+					if (last_ret_pc == m_end) {
+						end_cnt++;
+						if (end_cnt == 2) { wcyc = cycles - c0; wret = retired - r0; }
+					} else if (last_ret_pc == stop_pc) { done = true; break; }
+				}
+			}
+			if (done) done &= issue_directed_snoop(0x2000, false);
+			if (!done) {
+				std::fprintf(stderr, "FAIL: IPC 8.1 Track 2 timed out\n");
+				return false;
+			}
+			uint32_t got_r3 = rd_ram32(0x2000), got_r18 = rd_ram32(0x2004), got_r19 = rd_ram32(0x2008);
+			double cpi = (wret > 0) ? double(wcyc) / double(wret) : 99.0;
+			if (got_r3 != gr3 || got_r18 != 8u || got_r19 != (call_pc + 4u + 0x10u) || cpi > 1.35) {
+				std::fprintf(stderr, "FAIL: IPC 8.1 Track 2 r3=%08x(exp %08x) r18=%u(exp 8) r19=%08x(exp %08x) cyc=%llu ret=%llu CPI=%.2f\n",
+				             got_r3, gr3, got_r18, got_r19, call_pc + 4u + 0x10u,
+				             static_cast<unsigned long long>(wcyc), static_cast<unsigned long long>(wret), cpi);
+				all_sub_ok = false;
+			} else {
+				std::printf("  [PASS] 8.1 Track 2 Fast-IS ALU/CA/CR/LR/CTR + mflr/mfctr: r3=0x%08x warm CPI=%.2f (%llu cyc / %llu insns)\n",
+				            got_r3, cpi, static_cast<unsigned long long>(wcyc), static_cast<unsigned long long>(wret));
+			}
+		}
+
+		// ---------------------------------------------------------------------
+		// 8.2 Track 3: 1.0-IPC Streaming L1D Loads/Stores + D2->EX Load-Use + Ptr Chase + lfd
+		// ---------------------------------------------------------------------
+		{
+			setup_boot(0x4000);
+			// Pre-populate 16 source words at 0x2100..0x213C, pointer-chase ring at 0x2200..0x221C, doubles at 0x2300
+			for (int k = 0; k < 16; k++) wr_ram32(0x2100 + uint32_t(k * 4), 0x1000u + uint32_t(k * 7));
+			for (int k = 0; k < 7; k++)  wr_ram32(0x2200 + uint32_t(k * 4), 0x2200u + uint32_t((k + 1) * 4));
+			wr_ram32(0x221C, 0xCAFE1234u);
+			wr_u64(0x2300, dbl_bits(12.5));
+			wr_u64(0x2308, dbl_bits(3.25));
+
+			uint32_t pc = 0x4000;
+			auto em = [&](uint32_t insn) { wr_ram32(pc, insn); pc += 4; };
+			// Pass 0 warms L1I & L1D lines; Pass 1 measures streaming 16x lwz + 16x stw + dependent load-use
+			em(op_addi(10, 0, 2));
+			uint32_t p_top = pc;
+			em(op_addi(4, 0, 0x2100));
+			em(op_addi(7, 0, 0x2140));
+			// Warm burst: 8 back-to-back lwz (1.0 IPC L1D load streaming!) + 8 back-to-back stw
+			uint32_t burst_beg = pc;
+			for (int k = 0; k < 8; k++) em(op_lwz(uint32_t(16 + k), 4, int16_t(k * 4)));
+			uint32_t ld_burst_end = pc;
+			for (int k = 0; k < 8; k++) em(op_stw(uint32_t(16 + k), 7, int16_t(k * 4)));
+			uint32_t burst_end = pc;
+			// Dependent load-use (lwz -> addi -> stw) + offset-0 pointer chase (8 hops) + lfd -> fadd -> stfd
+			em(op_addi(3, 0, 0x2200));
+			for (int k = 0; k < 8; k++) em(op_lwz(3, 3, 0)); // offset-0 pointer chase chain!
+			em(op_lwz(5, 4, 0));
+			em(op_addi(6, 5, 1));        // D2 -> EX load-use!
+			em(op_stw(6, 0, 0x2000));
+			em(op_stw(3, 0, 0x2004));    // == 0xCAFE1234
+			em(op_addi(8, 0, 0x2300));
+			em(op_lfd(1, 8, 0));
+			em(op_lfd(2, 8, 8));
+			em(op_fadd(3, 1, 2));        // 12.5 + 3.25 = 15.75
+			em(op_stfd(3, 0, 0x2008));
+			em(op_addi(10, 10, -1));
+			em(op_cmpi(0, 10, 0));
+			em(op_bc(4, 2, int16_t(int32_t(p_top) - int32_t(pc))));
+			em(op_sync());
+			uint32_t stop_pc = pc;
+			em(op_b(0));
+
+			// Measure the 2nd (warm) execution of [burst_beg..ld_burst_end] and [burst_beg..burst_end]
+			lat_min = 1; lat_max = 1; snoop_rate = 0; snoop_allow_we = false;
+			reset_cpu(true, 0x4);
+			uint64_t b0 = 0, warm_ld_cyc = 0, warm_burst_cyc = 0;
+			int pass_cnt = 0;
+			bool done = false;
+			for (int i = 0; i < 30000; i++) {
+				tick();
+				if (last_ret_valid) {
+					if (last_ret_pc == burst_beg) { b0 = cycles; pass_cnt++; }
+					else if (last_ret_pc == ld_burst_end && pass_cnt == 2) warm_ld_cyc = cycles - b0;
+					else if (last_ret_pc == burst_end && pass_cnt == 2) warm_burst_cyc = cycles - b0;
+					else if (last_ret_pc == stop_pc) { done = true; break; }
+				}
+			}
+			for (uint32_t a = 0x2000; a < 0x2200; a += 32) done &= issue_directed_snoop(a, false);
+			bool copy_ok = true;
+			for (int k = 0; k < 8; k++) {
+				if (rd_ram32(0x2140 + uint32_t(k * 4)) != 0x1000u + uint32_t(k * 7)) copy_ok = false;
+			}
+			uint32_t lu_val = rd_ram32(0x2000), ptr_val = rd_ram32(0x2004);
+			uint64_t fp_val = rd_u64(0x2008);
+			if (!done || !copy_ok || lu_val != 0x1001u || ptr_val != 0xCAFE1234u ||
+			    fp_val != dbl_bits(15.75) || warm_ld_cyc > 12u || warm_burst_cyc > 56u) {
+				std::fprintf(stderr, "FAIL: IPC 8.2 Track 3 done=%d copy=%d lu=%08x ptr=%08x fp=%016llx ld_cyc=%llu burst_cyc=%llu\n",
+				             int(done), int(copy_ok), lu_val, ptr_val,
+				             static_cast<unsigned long long>(fp_val),
+				             static_cast<unsigned long long>(warm_ld_cyc), static_cast<unsigned long long>(warm_burst_cyc));
+				all_sub_ok = false;
+			} else {
+				std::printf("  [PASS] 8.2 Track 3 L1D Streaming & D2->EX Load-Use: 8x lwz=%llu cyc, 16x ld+st=%llu cyc, ptr=0x%08x, lfd+fadd=15.75\n",
+				            static_cast<unsigned long long>(warm_ld_cyc), static_cast<unsigned long long>(warm_burst_cyc), ptr_val);
+			}
+		}
+
+		// ---------------------------------------------------------------------
+		// 8.3 Track 4a: Early D1A Redirect + Faulting-Load Poison Safety + Mid-Loop ext_irq
+		// ---------------------------------------------------------------------
+		{
+			setup_boot(0x4000);
+			// 0x0300 DSI handler: save SRR0 to 0x2000, skip faulting lwz + mispred beq (SRR0 += 8), rfi
+			wr_ram32(0x0300, op_mfspr(25, 26));       // mfsrr0 r25
+			wr_ram32(0x0304, op_stw(25, 0, 0x2000));
+			wr_ram32(0x0308, op_addi(25, 25, 8));
+			wr_ram32(0x030C, op_mtspr(26, 25));
+			wr_ram32(0x0310, op_rfi());
+
+			// 0x0500 External IRQ handler: save SRR0 to 0x2004, increment r24, rfi
+			wr_ram32(0x0500, op_mfspr(25, 26));
+			wr_ram32(0x0504, op_stw(25, 0, 0x2004));
+			wr_ram32(0x0508, op_addi(24, 24, 1));
+			wr_ram32(0x050C, op_rfi());
+
+			uint32_t pc = 0x4000;
+			auto em = [&](uint32_t insn) { wr_ram32(pc, insn); pc += 4; };
+			em(op_addi(22, 0, 0));      // poison canary = 0 (must stay 0!)
+			em(op_addi(24, 0, 0));      // irq count = 0
+			em(op_addi(3,  0, 0));      // sum
+			em(op_addi(4,  0, 0));      // toggle bit 0/1 -> alternating unpredictable branches
+			em(op_addi(5,  0, 24));     // 24 iterations
+			// Enable MSR[EE]=1 for mid-loop ext_irq test
+			em(op_mfmsr(6));
+			em(op_ori(6, 6, 0x8000));
+			em(op_mtmsr(6));
+			em(op_isync());
+
+			uint32_t lp = pc;
+			em(op_addi(4, 4, 1));
+			em(op_andc(7, 4, 0));       // nop-like
+			em(op_ori(8, 0, 1));
+			em(op_xor(4, 4, 8));        // toggles odd/even? Better: r4 ^= 1 directly!
+			em(op_cmpi(0, 4, 0));
+			uint32_t irq_trigger_pc = pc;
+			em(op_bc(12, 2, 12));       // beq +12 (skip addi r3,r3,3)
+			em(op_addi(3, 3, 3));
+			em(op_b(8));
+			em(op_addi(3, 3, 7));
+			em(op_addi(5, 5, -1));
+			em(op_cmpi(0, 5, 0));
+			em(op_bc(4, 2, int16_t(int32_t(lp) - int32_t(pc))));
+
+			// Disable EE before DSI poison check
+			em(op_mfmsr(6));
+			em(op_addis(9, 0, 0));
+			em(op_ori(9, 9, 0x3030));
+			em(op_mtmsr(9));
+			em(op_isync());
+
+			// Mispredicted beq poison_target immediately behind faulting lwz (0x40000000 -> DSI)!
+			em(op_addis(10, 0, 0x4000));
+			em(op_cmpi(0, 0, 0));       // CR0[EQ]=1
+			uint32_t fault_lwz_pc = pc;
+			em(op_lwz(11, 10, 0));      // FAULT: 0x0300 DSI!
+			em(op_bc(12, 2, 0x4200 - int16_t(pc))); // beq poison (must NEVER execute/commit!)
+			em(op_stw(3,  0, 0x2008));
+			em(op_stw(22, 0, 0x200C));  // poison canary == 0
+			em(op_stw(24, 0, 0x2010));  // irq count == 1
+			em(op_sync());
+			uint32_t stop_pc = pc;
+			em(op_b(0));
+
+			// Poison target at 0x4200
+			wr_ram32(0x4200, op_addi(22, 0, 0x1234));
+			wr_ram32(0x4204, op_stw(22, 0, 0x200C));
+			wr_ram32(0x4208, op_b(0));
+
+			// Golden reference for r3 across 24 iterations
+			uint32_t gr4 = 0, gr3 = 0;
+			for (int k = 0; k < 24; k++) {
+				gr4 = (gr4 + 1u) ^ 1u;
+				gr3 += (gr4 == 0u) ? 7u : 3u;
+			}
+			uint64_t wcyc = 0, wret = 0;
+			if (!run_until_pc(stop_pc, lp, stop_pc, wcyc, wret, irq_trigger_pc)) {
+				std::fprintf(stderr, "FAIL: IPC 8.3 Track 4a timed out\n");
+				return false;
+			}
+			uint32_t dsi_srr0 = rd_ram32(0x2000), irq_srr0 = rd_ram32(0x2004);
+			uint32_t got_sum  = rd_ram32(0x2008), canary   = rd_ram32(0x200C), irq_cnt = rd_ram32(0x2010);
+			if (dsi_srr0 != fault_lwz_pc || canary != 0u || irq_cnt != 1u || got_sum != gr3 || irq_srr0 < lp) {
+				std::fprintf(stderr, "FAIL: IPC 8.3 Track 4a dsi_srr0=%08x(exp %08x) irq_srr0=%08x sum=%u(exp %u) canary=%u irq_cnt=%u\n",
+				             dsi_srr0, fault_lwz_pc, irq_srr0, got_sum, gr3, canary, irq_cnt);
+				all_sub_ok = false;
+			} else {
+				std::printf("  [PASS] 8.3 Track 4a Early D1A Redirect + DSI Poison & ext_irq Safety: dsi_srr0=0x%08x irq_srr0=0x%08x sum=%u canary=0\n",
+				            dsi_srr0, irq_srr0, got_sum);
+			}
+		}
+
+		// ---------------------------------------------------------------------
+		// 8.4 Track 4b: 1-uop Update Loads/Stores + Faulting lwzu/stwu rA-Untouched DSI
+		// ---------------------------------------------------------------------
+		{
+			setup_boot(0x4000);
+			// Source string at 0x2100 ("PPC604_FAST_UPD\0") + halfwords/words/doubles at 0x2140
+			const char msg[] = "PPC604_FAST_UPD";
+			for (size_t i = 0; i <= sizeof(msg) - 1; i++) ram[0x2100 + i] = uint8_t(msg[i]);
+			wr_ram32(0x2140, 0x12348001u); // lhzu=0x1234, lhau=0xFFFF8001
+			wr_ram32(0x2144, 0xABCD5678u);
+			wr_u64(0x2148, dbl_bits(42.5));
+
+			// 0x0300 DSI handler: record SRR0, r26 (rA), r27 (rD) into [r28] slot, advance r28+=12, skip fault insn (SRR0+=4), rfi
+			wr_ram32(0x0300, op_mfspr(25, 26));
+			wr_ram32(0x0304, op_stw(25, 28, 0));
+			wr_ram32(0x0308, op_stw(26, 28, 4));
+			wr_ram32(0x030C, op_stw(27, 28, 8));
+			wr_ram32(0x0310, op_addi(28, 28, 12));
+			wr_ram32(0x0314, op_addi(25, 25, 4));
+			wr_ram32(0x0318, op_mtspr(26, 25));
+			wr_ram32(0x031C, op_rfi());
+
+			uint32_t pc = 0x4000;
+			auto em = [&](uint32_t insn) { wr_ram32(pc, insn); pc += 4; };
+			// (a) 1-uop lbzu + stbu strcpy loop
+			em(op_addi(4, 0, 0x20FF)); // src - 1
+			em(op_addi(5, 0, 0x211F)); // dst - 1 (0x2120)
+			uint32_t str_lp = pc;
+			em(op_lbzu(6, 4, 1));
+			em(op_stbu(6, 5, 1));
+			em(op_cmpi(0, 6, 0));
+			em(op_bc(4, 2, int16_t(int32_t(str_lp) - int32_t(pc))));
+
+			// (b) lhzu, lhau, lwzu, lwzux, lfdu, stwu, stwux, stfdu
+			em(op_addi(7,  0, 0x213E));
+			em(op_lhzu(8,  7, 2));      // r7=0x2140, r8=0x1234
+			em(op_lhau(9,  7, 2));      // r7=0x2142, r9=0xFFFF8001
+			em(op_lwzu(10, 7, 2));      // r7=0x2144, r10=0xABCD5678
+			em(op_addi(11, 0, 4));
+			em(op_lfdu(1,  7, 4));      // r7=0x2148, f1=42.5
+			em(op_addi(12, 0, 0x2160));
+			em(op_stwu(8,  12, 4));     // [0x2164]=0x1234, r12=0x2164
+			em(op_stwux(9, 12, 11));    // [0x2168]=0xFFFF8001, r12=0x2168
+			em(op_stfdu(1, 12, 8));     // [0x2170]=42.5, r12=0x2170
+			em(op_addi(13, 0, 0x2160));
+			em(op_lwzux(14, 13, 11));   // r13=0x2164, r14=0x1234
+
+			// (c) Faulting lwzu & faulting stwu -> MUST leave BOTH r26 (rA) and r27 (rD) 100% UNTOUCHED!
+			em(op_addi(28, 0, 0x2000)); // DSI log base
+			em(op_addis(26, 0, 0x4000));
+			em(op_addi(26, 26, -4));    // r26 = 0x3FFFFFFC (EA = 0x40000000 -> DSI!)
+			em(op_addis(27, 0, 0x5A5A));
+			em(op_ori(27, 27, 0x1357)); // r27 = 0x5A5A1357
+			uint32_t fault_lwzu_pc = pc;
+			em(op_lwzu(27, 26, 4));     // FAULTING lwzu: r26 & r27 MUST stay unchanged!
+			uint32_t fault_stwu_pc = pc;
+			em(op_stwu(27, 26, 4));     // FAULTING stwu: r26 MUST stay unchanged!
+
+			em(op_stw(10, 0, 0x2020));
+			em(op_stw(14, 0, 0x2024));
+			em(op_stw(12, 0, 0x2028));
+			em(op_stw(7,  0, 0x202C));
+			em(op_sync());
+			uint32_t stop_pc = pc;
+			em(op_b(0));
+
+			uint64_t wcyc = 0, wret = 0;
+			if (!run_until_pc(stop_pc, str_lp, stop_pc, wcyc, wret)) {
+				std::fprintf(stderr, "FAIL: IPC 8.4 Track 4b timed out\n");
+				return false;
+			}
+			bool str_ok = (std::memcmp(&ram[0x2120], msg, sizeof(msg)) == 0);
+			uint32_t l_srr0 = rd_ram32(0x2000), l_ra = rd_ram32(0x2004), l_rd = rd_ram32(0x2008);
+			uint32_t s_srr0 = rd_ram32(0x200C), s_ra = rd_ram32(0x2010), s_rd = rd_ram32(0x2014);
+			if (!str_ok || rd_ram32(0x2020) != 0xABCD5678u || rd_ram32(0x2024) != 0x1234u ||
+			    rd_ram32(0x2028) != 0x2170u || rd_ram32(0x202C) != 0x2148u ||
+			    rd_u64(0x2170) != dbl_bits(42.5) ||
+			    l_srr0 != fault_lwzu_pc || l_ra != 0x3FFFFFFCu || l_rd != 0x5A5A1357u ||
+			    s_srr0 != fault_stwu_pc || s_ra != 0x3FFFFFFCu || s_rd != 0x5A5A1357u) {
+				std::fprintf(stderr, "FAIL: IPC 8.4 Track 4b str=%d lwzu(srr0=%08x/%08x ra=%08x rd=%08x) stwu(srr0=%08x/%08x ra=%08x)\n",
+				             int(str_ok), l_srr0, fault_lwzu_pc, l_ra, l_rd, s_srr0, fault_stwu_pc, s_ra);
+				all_sub_ok = false;
+			} else {
+				std::printf("  [PASS] 8.4 Track 4b 1-uop Update Load/Store & Precise DSI: strcpy OK, faulting lwzu/stwu left rA=0x%08x rD=0x%08x untouched\n",
+				            l_ra, l_rd);
+			}
+		}
+
+		// ---------------------------------------------------------------------
+		// 8.5 Track 1: FPU CQ Overlap + Younger 0x0300 DSI Precise Drain + Redirect + WAW + FE0 0x0700
+		// ---------------------------------------------------------------------
+		{
+			setup_boot(0x4000);
+			// FP constants @ 0x2300..0x2328
+			wr_u64(0x2300, dbl_bits(100.0)); // f2 = 100.0
+			wr_u64(0x2308, dbl_bits(4.0));   // f3 = 4.0  (100/4 = 25.0)
+			wr_u64(0x2310, dbl_bits(1.0));   // f5 = 1.0
+			wr_u64(0x2318, dbl_bits(3.0));   // f6 = 3.0  (1/3 -> inexact XX=1, FX=1!)
+			wr_u64(0x2320, dbl_bits(0.0));   // f8 = 0.0
+			wr_u64(0x2328, dbl_bits(77.5));  // f9 = 77.5 (WAW winner)
+
+			// 0x0300 DSI handler: FIRST instruction captures CR (proving CR1 from older CQ fadd. ALREADY committed!),
+			// then enables MSR[FP]=1 to save f1, f4, FPSCR, and SRR0!
+			wr_ram32(0x0300, op_mfcr(20));             // FIRST insn: captures CR1 before anything else!
+			wr_ram32(0x0304, op_stw(20, 0, 0x2010));   // CR at 0x0300 entry
+			wr_ram32(0x0308, op_mfspr(25, 26));
+			wr_ram32(0x030C, op_stw(25, 0, 0x2014));   // SRR0 == faulting lwz
+			wr_ram32(0x0310, op_mfmsr(21));
+			wr_ram32(0x0314, op_ori(21, 21, 0x2000));  // enable MSR[FP] inside handler
+			wr_ram32(0x0318, op_mtmsr(21));
+			wr_ram32(0x031C, op_isync());
+			wr_ram32(0x0320, op_stfd(1, 0, 0x2018));   // f1 from older CQ fdiv!
+			wr_ram32(0x0324, op_stfd(4, 0, 0x2020));   // f4 from older CQ fadd.!
+			wr_ram32(0x0328, op_mffs(7));
+			wr_ram32(0x032C, op_stfd(7, 0, 0x2028));   // FPSCR from older CQ ops!
+			wr_ram32(0x0330, op_addi(25, 25, 4));
+			wr_ram32(0x0334, op_mtspr(26, 25));
+			wr_ram32(0x0338, op_rfi());
+
+			// 0x0700 Program (FP enabled exception) handler: save SRR0 & SRR1, clear FE0 in SRR1, skip fdiv, rfi
+			wr_ram32(0x0700, op_mfspr(25, 26));
+			wr_ram32(0x0704, op_mfspr(26, 27));
+			wr_ram32(0x0708, op_stw(25, 0, 0x2040));   // SRR0 == trapping fdiv
+			wr_ram32(0x070C, op_stw(26, 0, 0x2044));   // SRR1 (bit 11 = 0x00100000 FPE!)
+			wr_ram32(0x0710, op_addi(25, 25, 4));
+			wr_ram32(0x0714, op_mtspr(26, 25));
+			wr_ram32(0x0718, op_ori(27, 0, 0x3030));   // restore MSR[FE0]=0
+			wr_ram32(0x071C, op_mtspr(27, 27));
+			wr_ram32(0x0720, op_rfi());
+
+			uint32_t pc = 0x4000;
+			auto em = [&](uint32_t insn) { wr_ram32(pc, insn); pc += 4; };
+			em(op_addi(8, 0, 0x2300));
+			em(op_lfd(2, 8, 0));        // f2 = 100.0
+			em(op_lfd(3, 8, 8));        // f3 = 4.0
+			em(op_lfd(5, 8, 16));       // f5 = 1.0
+			em(op_lfd(6, 8, 24));       // f6 = 3.0
+			em(op_lfd(8, 8, 32));       // f8 = 0.0
+			// Clear FPSCR & CR1
+			em(op_mtfsf(0xFF, 8));
+			em(op_addi(9, 0, 0));
+			em(op_mtcrf(0xFF, 9));
+
+			// (a) Non-blocking CQ overlap: 2-pass loop (pass 1 warms L1I, pass 2 measures fdiv + 20 addi <= 32 cyc!)
+			em(op_addi(17, 0, 2));
+			uint32_t cq_lp = pc;
+			em(op_addi(10, 0, 0));
+			uint32_t cq_beg = pc;
+			em(op_fdiv(1, 2, 3));       // f1 = 25.0 (CQ push: vacates EX in 1 cycle!)
+			for (int k = 0; k < 20; k++) em(op_addi(10, 10, 1));
+			uint32_t cq_end = pc - 4;   // 20th addi retires BEFORE stfd waits for f1!
+			em(op_stfd(1, 0, 0x2000));  // 25.0
+			em(op_stw(10, 0, 0x2008));  // 20
+			em(op_addi(17, 17, -1));
+			em(op_cmpi(0, 17, 0));
+			em(op_bc(4, 2, int16_t(int32_t(cq_lp) - int32_t(pc))));
+
+			// (b) Younger 0x0300 DSI page fault while older CQ ops (fdiv 1/3 + fadd. 1+3=4) are in flight!
+			em(op_addis(11, 0, 0x4000)); // unmapped DSI address
+			em(op_fdiv(1, 5, 6));        // f1 = 1.0/3.0 -> sets XX=1, FX=1 in FPSCR!
+			em(op_fadd(4, 5, 6, true));  // fadd. f4 = 4.0 -> sets CR1[0]=FX=1!
+			uint32_t cq_dsi_pc = pc;
+			em(op_lwz(12, 11, 0));       // YOUNGER 0x0300 DSI while fdiv + fadd. are in CQ!
+
+			// (c) Younger mispredicted branch while older CQ fdiv is in flight -> f1 MUST survive!
+			em(op_cmpi(0, 10, 20));      // CR0[EQ]=1 (cold BTB falls through -> mispredict!)
+			em(op_fdiv(1, 2, 3));        // f1 = 25.0 (in CQ!)
+			em(op_bc(12, 2, 12));        // beq +12 (mispredict!)
+			em(op_addi(10, 0, 99));      // wrong path (must be flushed!)
+			em(op_addi(10, 0, 99));
+			em(op_stfd(1, 0, 0x2030));   // must be 25.0 (NOT flushed!)
+
+			// (d) WAW interlock: slow CQ fdiv f1 followed immediately by fast lfd f1 -> lfd MUST win (77.5)!
+			em(op_addi(13, 0, 0x2328));
+			em(op_fdiv(1, 5, 6));        // slow fdiv -> f1
+			em(op_lfd(1, 13, 0));        // younger lfd -> f1 (77.5 MUST win!)
+			em(op_stfd(1, 0, 0x2038));
+
+			// (e) fcmpu + bgt + mffs drain (1.0 / 0.0 -> ZX=1)
+			em(op_fcmpu(0, 2, 3));       // 100.0 > 4.0 -> CR0[GT]=1
+			em(op_bc(12, 1, 8));         // bgt +8
+			em(op_addi(10, 0, 0));       // skipped!
+			em(op_fdiv(14, 5, 8));       // 1.0 / 0.0 -> sets ZX=1 (0x04000000) in FPSCR (MSR[FE0]=0)
+			em(op_mffs(15));
+			em(op_stfd(15, 0, 0x2048));  // FPSCR has ZX=1!
+			em(op_stw(10, 0, 0x2050));   // still 20!
+
+			// (f) MSR[FE0]=1 direct non-CQ 0x0700 FP enabled exception trap!
+			em(op_mtfsf(0xFF, 8));       // clear FPSCR
+			em(op_mtfsb1(27));           // enable ZE (bit 27 = 0x10)
+			em(op_ori(14, 0, 0x3830));   // FP|ME|FE0|IR|DR
+			em(op_mtmsr(14));
+			em(op_isync());
+			uint32_t fpe_pc = pc;
+			em(op_fdiv(14, 5, 8));       // 1.0 / 0.0 with FE0=1, ZE=1 -> 0x0700 FPE trap!
+			em(op_sync());
+			uint32_t stop_pc = pc;
+			em(op_b(0));
+
+			// Measure pass 2 (warm L1I) of [cq_beg..cq_end]
+			lat_min = 1; lat_max = 1; snoop_rate = 0; snoop_allow_we = false;
+			reset_cpu(true, 0x4);
+			uint64_t c0 = 0, cq_cyc = 0;
+			int cq_pass = 0;
+			bool done = false;
+			for (int i = 0; i < 30000; i++) {
+				tick();
+				if (last_ret_valid) {
+					if (last_ret_pc == cq_beg) { c0 = cycles; cq_pass++; }
+					else if (last_ret_pc == cq_end && cq_pass == 2) cq_cyc = cycles - c0;
+					else if (last_ret_pc == stop_pc) { done = true; break; }
+				}
+			}
+			for (uint32_t a = 0x2000; a < 0x2080; a += 32) done &= issue_directed_snoop(a, false);
+			if (!done) {
+				std::fprintf(stderr, "FAIL: IPC 8.5 Track 1 FPU CQ timed out\n");
+				return false;
+			}
+			uint64_t f1_ov   = rd_u64(0x2000);
+			uint32_t r10_ov  = rd_ram32(0x2008);
+			uint32_t dsi_cr  = rd_ram32(0x2010), dsi_srr0 = rd_ram32(0x2014);
+			uint64_t dsi_f1  = rd_u64(0x2018),   dsi_f4   = rd_u64(0x2020), dsi_fpscr = rd_u64(0x2028);
+			uint64_t br_f1   = rd_u64(0x2030),   waw_f1   = rd_u64(0x2038);
+			uint32_t fpe_s0  = rd_ram32(0x2040), fpe_s1   = rd_ram32(0x2044);
+			uint64_t zx_fps  = rd_u64(0x2048);
+			uint32_t r10_fin = rd_ram32(0x2050);
+
+			bool cq_ok = (f1_ov == dbl_bits(25.0)) && (r10_ov == 20u) && (cq_cyc <= 32u) &&
+			             (dsi_srr0 == cq_dsi_pc) && (((dsi_cr >> 24) & 0xFu) == 0x8u) &&
+			             (dsi_f1 == dbl_bits(1.0 / 3.0)) && (dsi_f4 == dbl_bits(4.0)) &&
+			             ((dsi_fpscr & 0x82000000ull) == 0x82000000ull) && // FX|XX committed!
+			             (br_f1 == dbl_bits(25.0)) && (waw_f1 == dbl_bits(77.5)) &&
+			             ((zx_fps & 0x04000000ull) != 0ull) && (r10_fin == 20u) &&
+			             (fpe_s0 == fpe_pc) && ((fpe_s1 & 0x00100000u) != 0u);
+			if (!cq_ok) {
+				std::fprintf(stderr, "FAIL: IPC 8.5 Track 1 FPU CQ: f1=%016llx r10=%u cq_cyc=%llu dsi_srr0=%08x/%08x dsi_cr=%08x dsi_f1=%016llx dsi_f4=%016llx dsi_fpscr=%08x br_f1=%016llx waw_f1=%016llx zx=%08x fpe=%08x/%08x srr1=%08x\n",
+				             static_cast<unsigned long long>(f1_ov), r10_ov, static_cast<unsigned long long>(cq_cyc),
+				             dsi_srr0, cq_dsi_pc, dsi_cr,
+				             static_cast<unsigned long long>(dsi_f1), static_cast<unsigned long long>(dsi_f4),
+				             uint32_t(dsi_fpscr), static_cast<unsigned long long>(br_f1),
+				             static_cast<unsigned long long>(waw_f1), uint32_t(zx_fps), fpe_s0, fpe_pc, fpe_s1);
+				all_sub_ok = false;
+			} else {
+				std::printf("  [PASS] 8.5 Track 1 FPU CQ + Precise Exceptions: fdiv+20*addi=%llu cyc, DSI drained CR1=0x%x/f1/f4/FPSCR, br-survive+WAW+FE0 0x0700 OK\n",
+				            static_cast<unsigned long long>(cq_cyc), (dsi_cr >> 24) & 0xFu);
+			}
+		}
+		return all_sub_ok;
+	}
 };
 
 } // namespace
@@ -1227,11 +1917,13 @@ int main(int argc, char **argv) {
 	all_ok &= h.run_604e_id_coherency_test();
 	// 7. BTB cf target-grafting, uncached-fold & epoch-wrap regression
 	all_ok &= h.run_btb_cf_graft_test();
+	// 8. Tracks 1-4 IPC upgrades & precise exception regression
+	all_ok &= h.run_ipc_upgrade_tests();
 
 	if (!all_ok) {
 		std::fprintf(stderr, "\n=== PPC604_CORE VERIFICATION: FAILED ===\n");
 		return 1;
 	}
-	std::printf("\n=== PPC604_CORE VERIFICATION: ALL 7 SUITES PASSED ===\n");
+	std::printf("\n=== PPC604_CORE VERIFICATION: ALL 8 SUITES PASSED ===\n");
 	return 0;
 }
