@@ -908,7 +908,7 @@ module ppc604_dcache_vipt #(
 	// D2 Stage: Pre-Muxed Hit DW, Registered 4-Entry SB Slot Mux & Byte Crossbar
 	// =========================================================================
 	logic [7:0]            d2_sb_any_byte;
-	(* keep *) logic [63:0] d2_cache_dw;
+	logic [63:0] d2_sb_mux_dw;
 	logic [63:0] d2_merged_dw;
 	logic                  d2_eff_hit;
 	wire d2_eff_hit_fast =
@@ -936,10 +936,10 @@ module ppc604_dcache_vipt #(
 		// Registered d2_sb_sel_slot_q / d2_sb_any_byte_q -> 1-LUT6 4:1 data mux (L1) -> 1-LUT6 merge (L2)!
 		d2_sb_any_byte = d2_sb_any_byte_q;
 		for (int b = 0; b < 8; b++) begin
-			d2_cache_dw[8*b +: 8]  = d2_resolved_b_q[b] ? d2_resolved_dw_q[8*b +: 8] : d2_hit_way_dw_q[8*b +: 8];
+			d2_sb_mux_dw[8*b +: 8] = sb_data_q[d2_sb_sel_slot_q[b]][8*b +: 8];
 			d2_merged_dw[8*b +: 8] = d2_sb_any_byte_q[b]
-			                         ? (d2_sb_sel_slot_q[b] ? sb_data_q[1][8*b +: 8] : sb_data_q[0][8*b +: 8])
-			                         : d2_cache_dw[8*b +: 8];
+			                         ? d2_sb_mux_dw[8*b +: 8]
+			                         : (d2_resolved_b_q[b] ? d2_resolved_dw_q[8*b +: 8] : d2_hit_way_dw_q[8*b +: 8]);
 		end
 	end
 
@@ -947,9 +947,6 @@ module ppc604_dcache_vipt #(
 	logic [7:0]            d2_m_byte [0:3];
 	logic [63:0]           d2_rdata_comb;
 	logic [4:0]            d2_res_lfs_p;
-	logic [4:0]            d2_sb0_lfs_p;
-	logic [4:0]            d2_sb1_lfs_p;
-	logic [3:0]            d2_sb_sel_lfs;
 	logic [4:0]            d2_sb_lfs_p;
 	logic [3:0]            d2_sb_hit_lfs;
 	logic [4:0]            d2_mrg_lfs_p;
@@ -976,16 +973,7 @@ module ppc604_dcache_vipt #(
 
 		// 3-LUT lfs single-precision denormal detect using D1B->D2 pre-muxed byte predicates
 		d2_res_lfs_p     = lfs_word_pred(d2_orig_off_q[2] ? d2_resolved_dw_q[30:0] : d2_resolved_dw_q[62:32]);
-		d2_sb0_lfs_p     = lfs_word_pred(d2_orig_off_q[2] ? sb_data_q[0][30:0]     : sb_data_q[0][62:32]);
-		d2_sb1_lfs_p     = lfs_word_pred(d2_orig_off_q[2] ? sb_data_q[1][30:0]     : sb_data_q[1][62:32]);
-		d2_sb_sel_lfs    = d2_orig_off_q[2]
-		                   ? {d2_sb_sel_slot_q[3], d2_sb_sel_slot_q[2], d2_sb_sel_slot_q[1], d2_sb_sel_slot_q[0]}
-		                   : {d2_sb_sel_slot_q[7], d2_sb_sel_slot_q[6], d2_sb_sel_slot_q[5], d2_sb_sel_slot_q[4]};
-		d2_sb_lfs_p[4]   = d2_sb_sel_lfs[3] ? d2_sb1_lfs_p[4] : d2_sb0_lfs_p[4];
-		d2_sb_lfs_p[3]   = d2_sb_sel_lfs[2] ? d2_sb1_lfs_p[3] : d2_sb0_lfs_p[3];
-		d2_sb_lfs_p[2]   = d2_sb_sel_lfs[2] ? d2_sb1_lfs_p[2] : d2_sb0_lfs_p[2];
-		d2_sb_lfs_p[1]   = d2_sb_sel_lfs[1] ? d2_sb1_lfs_p[1] : d2_sb0_lfs_p[1];
-		d2_sb_lfs_p[0]   = d2_sb_sel_lfs[0] ? d2_sb1_lfs_p[0] : d2_sb0_lfs_p[0];
+		d2_sb_lfs_p      = lfs_word_pred(d2_orig_off_q[2] ? d2_sb_mux_dw[30:0]     : d2_sb_mux_dw[62:32]);
 		d2_sb_hit_lfs    = d2_orig_off_q[2] ? d2_sb_any_byte[3:0] : d2_sb_any_byte[7:4];
 		d2_mrg_lfs_p[4]  = d2_sb_hit_lfs[3] ? d2_sb_lfs_p[4] : (d2_resolved_q ? d2_res_lfs_p[4] : d2_hit_lfs_p_q[4]);
 		d2_mrg_lfs_p[3]  = d2_sb_hit_lfs[2] ? d2_sb_lfs_p[3] : (d2_resolved_q ? d2_res_lfs_p[3] : d2_hit_lfs_p_q[3]);
@@ -1599,21 +1587,6 @@ module ppc604_dcache_vipt #(
 	wire    cam_eq_d2_lo_c  = ~d1b_ci_cam_c & (d2_pa_dw[13:0]      == d1b_pa_dw_cam_c[13:0]);
 	wire    cam_eq_p0_hi_c  = (p0_st_pa_dw_q[28:14] == d1b_pa_dw_cam_c[28:14]);
 	wire    cam_eq_p0_lo_c  = ~d1b_ci_cam_c & (p0_st_pa_dw_q[13:0] == d1b_pa_dw_cam_c[13:0]);
-	wire    cam_eq_d2_c     = cam_eq_d2_hi_c & cam_eq_d2_lo_c;
-	wire    cam_eq_p0_c     = cam_eq_p0_hi_c & cam_eq_p0_lo_c;
-	wire [3:0] cam_eq_d2_b;
-	wire [3:0] cam_eq_p0_b;
-	generate
-		for (gw = 0; gw < 4; gw++) begin : g_cam_eq_en_lc
-`ifdef VERILATOR
-			assign cam_eq_d2_b[gw] = cam_eq_d2_c;
-			assign cam_eq_p0_b[gw] = cam_eq_p0_c;
-`else
-			lcell u_cam_d2_en_lc (.in(cam_eq_d2_c), .out(cam_eq_d2_b[gw]));
-			lcell u_cam_p0_en_lc (.in(cam_eq_p0_c), .out(cam_eq_p0_b[gw]));
-`endif
-		end
-	endgenerate
 	wire [SB_SLOTS-1:0] cam_eq_sb_hi_c;
 	wire [SB_SLOTS-1:0] cam_eq_sb_lo_c;
 	wire [SB_SLOTS-1:0] cam_base_pa_c;
@@ -1621,12 +1594,8 @@ module ppc604_dcache_vipt #(
 	wire [SB_SLOTS-1:0] push_p0_slot_c;
 	wire [SB_SLOTS-1:0] cam_ld_p0_w;
 	wire [SB_SLOTS-1:0] cam_ld_d2_w;
-	wire [7:0]          cam_push_d2_be_c = {
-		{2{cam_eq_d2_b[3]}}, {2{cam_eq_d2_b[2]}}, {2{cam_eq_d2_b[1]}}, {2{cam_eq_d2_b[0]}}
-	} & d2_st_dw_be_q;
-	wire [7:0]          cam_push_p0_be_c = {
-		{2{cam_eq_p0_b[3]}}, {2{cam_eq_p0_b[2]}}, {2{cam_eq_p0_b[1]}}, {2{cam_eq_p0_b[0]}}
-	} & p0_st_be_q;
+	wire [7:0]          cam_push_d2_be_c = {8{cam_eq_d2_hi_c & cam_eq_d2_lo_c}} & d2_st_dw_be_q;
+	wire [7:0]          cam_push_p0_be_c = {8{cam_eq_p0_hi_c & cam_eq_p0_lo_c}} & p0_st_be_q;
 	generate
 		for (gw = 0; gw < SB_SLOTS; gw++) begin : g_cam_sb_eq
 			assign cam_eq_sb_hi_c[gw]  = sb_valid_q[gw] & (sb_pa_dw_q[gw][28:14] == d1b_pa_dw_cam_c[28:14]);
@@ -1651,7 +1620,7 @@ module ppc604_dcache_vipt #(
 			slot_push_v  = d2_store_push_idle_c & push_tgt_slot_c[i];
 
 			d1b_sb_pa_hit_nxt[i] = slot_push_v
-			                       ? (slot_push_p0 ? cam_eq_p0_b[i] : cam_eq_d2_b[i])
+			                       ? (slot_push_p0 ? (cam_eq_p0_hi_c & cam_eq_p0_lo_c) : (cam_eq_d2_hi_c & cam_eq_d2_lo_c))
 			                       : (cam_base_pa_c[i] & ~(coal_bwd_c & ((i != 0) == coal_cptr_c)));
 			for (int b = 0; b < 8; b++) begin
 				d1b_sb_byte_hit_nxt[b][i] = cam_ld_p0_w[i]

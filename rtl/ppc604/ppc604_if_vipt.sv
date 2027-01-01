@@ -329,9 +329,9 @@ module ppc604_if_vipt
 	if2_to_id_t  if2_out_pkt_q;
 
 	// 2-Entry Pure-FF Fetch Queue (discrete registers -> guaranteed 0 M10Ks & 0 MLABs!) + if2_out_pkt_q (3 total slots)
-	if2_to_id_t  fq_slot0_q, fq_slot1_q, fq_slot2_q;
-	logic [1:0]  fq_head;
-	logic [1:0]  fq_tail;
+	if2_to_id_t  fq_slot0_q, fq_slot1_q;
+	logic        fq_head;
+	logic        fq_tail;
 	logic [1:0]  fq_count;
 	logic        fq_mem_push;
 	logic        fq_mem_pop;
@@ -479,15 +479,14 @@ module ppc604_if_vipt
 	logic [7:0]            itt_c_tag_q;
 	logic [29:0]           itt_c_tgt_q;
 
-	// 3-Entry Pure-FF Fetch Queue + if2_out_pkt_q (4 total slots; pure-FF fq_full severs fq_ready)
-	wire [3:0] fq_inflight_ff = {2'b00, fq_count} + {3'd0, s1_valid} + {3'd0, if2_valid} + {3'd0, if2_out_valid_q};
-	wire       fq_full        = (fq_inflight_ff >= 4'd4);
-	assign fq_out_hold = if2_out_valid_q & (fq_count == 2'd3);
+	// 2-Entry Pure-FF Fetch Queue + if2_out_pkt_q (3 total slots; 0 M10Ks, 1.0-IPC pop-bypass)
+	wire [2:0] fq_inflight = {1'b0, fq_count} + {2'd0, s1_valid} + {2'd0, if2_valid} + {2'd0, if2_out_valid_q};
+	wire       fq_full     = (fq_inflight >= 3'd3) & ~(fq_valid & fq_ready);
+	assign fq_out_hold = if2_out_valid_q & (fq_count == 2'd2);
 	assign fq_valid    = (fq_count != 2'd0) | if2_out_valid_q;
 	assign fq_pkt      = (fq_count == 2'd0) ? if2_out_pkt_q :
-	                     (fq_head  == 2'd0) ? fq_slot0_q    :
-	                     (fq_head  == 2'd1) ? fq_slot1_q    : fq_slot2_q;
-	assign fq_mem_push = if2_out_valid_q & (fq_count != 2'd3) & ((fq_count != 2'd0) | ~fq_ready);
+	                     (~fq_head)         ? fq_slot0_q    : fq_slot1_q;
+	assign fq_mem_push = if2_out_valid_q & (fq_count != 2'd2) & ((fq_count != 2'd0) | ~fq_ready);
 	assign fq_mem_pop  = (fq_count != 2'd0) & fq_ready;
 
 	// Snoop / icbi arbitration
@@ -892,19 +891,8 @@ module ppc604_if_vipt
 			pc_non_s1_st = pc_f;
 		end
 	end
-	(* keep *) wire [31:0] pc_next_nostall = s1_do_jump_ns_c ? s1_tpc_c : pc_non_s1_ns;
-	(* keep *) wire [31:0] pc_next_stall   = pc_non_s1_st;
-	wire [3:0] if2_stall_b;
-	genvar gi_st;
-	generate
-		for (gi_st = 0; gi_st < 4; gi_st++) begin : g_if2_stall_en_lc
-`ifdef VERILATOR
-			assign if2_stall_b[gi_st] = if2_stall;
-`else
-			lcell u_if2_stall_en_lc (.in(if2_stall), .out(if2_stall_b[gi_st]));
-`endif
-		end
-	endgenerate
+	wire [31:0] pc_next_nostall = s1_do_jump_ns_c ? s1_tpc_c : pc_non_s1_ns;
+	wire [31:0] pc_next_stall   = pc_non_s1_st;
 
 	always_ff @(posedge clk) begin
 		if (reset | redir_valid) begin
@@ -1250,24 +1238,21 @@ module ppc604_if_vipt
 			default: ic_state <= IC_PIPE;
 		endcase
 
-		// 3-Entry Pure-FF Fetch Queue push / pop / flush:
-		if ((fq_count != 2'd3) & (fq_tail == 2'd0)) begin
+		// 2-Entry Pure-FF Fetch Queue push / pop / flush:
+		// Gate 330 payload FFs ONLY on local (fq_count != 2'd2) & (~fq_tail / fq_tail) to sever fq_ready fanout!
+		if ((fq_count != 2'd2) & ~fq_tail) begin
 			fq_slot0_q           <= if2_out_pkt_q;
 			fq_slot0_q.srr1_info <= if2_out_pkt_q.srr1_info & 32'hF800_0000;
 		end
-		if ((fq_count != 2'd3) & (fq_tail == 2'd1)) begin
+		if ((fq_count != 2'd2) & fq_tail) begin
 			fq_slot1_q           <= if2_out_pkt_q;
 			fq_slot1_q.srr1_info <= if2_out_pkt_q.srr1_info & 32'hF800_0000;
 		end
-		if ((fq_count != 2'd3) & (fq_tail == 2'd2)) begin
-			fq_slot2_q           <= if2_out_pkt_q;
-			fq_slot2_q.srr1_info <= if2_out_pkt_q.srr1_info & 32'hF800_0000;
-		end
 		if (fq_mem_push & ~redir_valid) begin
-			fq_tail <= (fq_tail == 2'd2) ? 2'd0 : (fq_tail + 2'd1);
+			fq_tail <= ~fq_tail;
 		end
 		if (fq_mem_pop & ~redir_valid) begin
-			fq_head <= (fq_head == 2'd2) ? 2'd0 : (fq_head + 2'd1);
+			fq_head <= ~fq_head;
 		end
 		if (~redir_valid) begin
 			case ({fq_mem_push, fq_mem_pop})
@@ -1276,15 +1261,13 @@ module ppc604_if_vipt
 				default: ;
 			endcase
 		end else begin
-			fq_head  <= 2'd0;
-			fq_tail  <= 2'd0;
+			fq_head  <= 1'b0;
+			fq_tail  <= 1'b0;
 			fq_count <= 2'd0;
 		end
 
-		// Next PC update (1-LUT final if2_stall mux directly to pc_f.D with ENA=VCC)
-		for (int b = 0; b < 4; b++) begin
-			pc_f[8*b +: 8] <= if2_stall_b[b] ? pc_next_stall[8*b +: 8] : pc_next_nostall[8*b +: 8];
-		end
+		// Next PC update (outer 2:1 if2_stall mux directly to pc_f.D with ENA=VCC)
+		pc_f <= if2_stall ? pc_next_stall : pc_next_nostall;
 
 		// 2-entry fully-associative IF1 uBTB training in s2 (100% pure FF-to-FF; ZERO s1 M10K path!)
 		if (reset | btb_sweep | fold_wrap | s1_ep_inc) begin
@@ -1331,8 +1314,8 @@ module ppc604_if_vipt
 			s2_was_ubtb_hit_q <= 1'b0;
 			miss_kill        <= 1'b0;
 			itlb_wait_cnt    <= 2'd0;
-			fq_head          <= 2'd0;
-			fq_tail          <= 2'd0;
+			fq_head          <= 1'b0;
+			fq_tail          <= 1'b0;
 			fq_count         <= 2'd0;
 			hit_plru_we_q    <= 1'b0;
 		end
@@ -1657,8 +1640,8 @@ module ppc604_if_vipt
 			if ((if2_fast_hit | ans_done) & if2_unc &
 			    ((btb_hit & btb_fold & ~btb_hit_cf & ~iabr_be_q) | (btb_hit_cf & ~iabr_be_q)))
 				$fatal(1, "ppc604_if_vipt: fold or cf emitted on uncached fetch");
-			if (fq_inflight_ff > 4'd4)
-				$fatal(1, "ppc604_if_vipt: fq_inflight_ff overflow (%0d)", fq_inflight_ff);
+			if (fq_inflight > 3'd4)
+				$fatal(1, "ppc604_if_vipt: fq_inflight overflow (%0d)", fq_inflight);
 			if ((ic_state == IC_PIPE) & ~if2_stall & s1_valid & ~redir_valid &
 			    ~(if2_valid & (if2_need_fixup | if2_fast_isi))) begin
 				if (s1_wlsb_way_q != {4{s1_pc_w[2] ^ s1_le}})

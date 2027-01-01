@@ -57,7 +57,7 @@ set_global_assignment -name SEED 8
 # Per-hierarchy speed isolation for 148.5 MHz pll_hdmi (osd) and 109.09 MHz ppc604_core / alu_rot
 # (ascal and IBMRS6K7248_l2cache remain on AREA to save ~495 post-fit ALMs!)
 set_global_assignment -name OPTIMIZATION_TECHNIQUE BALANCED -entity ppc604_core
-set_global_assignment -name OPTIMIZATION_TECHNIQUE SPEED -entity osd
+set_instance_assignment -name OPTIMIZATION_TECHNIQUE SPEED -to "osd:hdmi_osd"
 set_global_assignment -name OPTIMIZATION_TECHNIQUE SPEED -entity ppc604_alu_rot
 set_instance_assignment -name AUTO_RESOURCE_SHARING OFF -to "ascal:ascal"
 set_instance_assignment -name MUX_RESTRUCTURE OFF -to "ascal:ascal"
@@ -70,8 +70,14 @@ set_instance_assignment -name MUX_RESTRUCTURE OFF -to "osd:hdmi_osd"
 set_instance_assignment -name PHYSICAL_SYNTHESIS_REGISTER_DUPLICATION ON -to "osd:hdmi_osd"
 set_instance_assignment -name PHYSICAL_SYNTHESIS_COMBO_LOGIC_FOR_AREA OFF -to "osd:hdmi_osd"
 set_instance_assignment -name PHYSICAL_SYNTHESIS_COMBO_LOGIC_FOR_AREA OFF -to "emu:emu|IBMRS6K7248_system:system|ppc604_core:gen_ppc604_v2.cpu"
+set_instance_assignment -name PHYSICAL_SYNTHESIS_COMBO_LOGIC_FOR_AREA ON -to "emu:emu|IBMRS6K7248_system:system|ppc604_core:gen_ppc604_v2.cpu|ppc604_div_r4:u_div_r4"
+set_instance_assignment -name PHYSICAL_SYNTHESIS_COMBO_LOGIC_FOR_AREA ON -to "emu:emu|IBMRS6K7248_system:system|ppc604_core:gen_ppc604_v2.cpu|ppc604_spr_pmu_wb:u_spr_pmu_wb"
+set_instance_assignment -name PHYSICAL_SYNTHESIS_COMBO_LOGIC_FOR_AREA ON -to "emu:emu|IBMRS6K7248_system:system|ppc604_core:gen_ppc604_v2.cpu|ppc604_mmu:u_mmu"
 set_instance_assignment -name REMOVE_REDUNDANT_LOGIC_CELLS OFF -to "emu:emu|IBMRS6K7248_system:system|ppc604_core:gen_ppc604_v2.cpu|*en_lc*"
-set_instance_assignment -name PHYSICAL_SYNTHESIS_REGISTER_RETIMING OFF -to "emu:emu|IBMRS6K7248_system:system|ppc604_core:gen_ppc604_v2.cpu"
+set_instance_assignment -name PHYSICAL_SYNTHESIS_REGISTER_RETIMING OFF -to "emu:emu|IBMRS6K7248_system:system|ppc604_core:gen_ppc604_v2.cpu|is_*_eq*_q*"
+set_instance_assignment -name PHYSICAL_SYNTHESIS_REGISTER_RETIMING OFF -to "emu:emu|IBMRS6K7248_system:system|ppc604_core:gen_ppc604_v2.cpu|is_fop_*_q*"
+set_instance_assignment -name PHYSICAL_SYNTHESIS_REGISTER_RETIMING OFF -to "emu:emu|IBMRS6K7248_system:system|ppc604_core:gen_ppc604_v2.cpu|ppc604_dcache_vipt:u_dcache|d1b_*rpn*_q*"
+set_instance_assignment -name PHYSICAL_SYNTHESIS_REGISTER_RETIMING OFF -to "emu:emu|IBMRS6K7248_system:system|ppc604_core:gen_ppc604_v2.cpu|ppc604_dcache_vipt:u_dcache|d2_sb_*"
 
 # Entity-targeted area synthesis on 60 MHz bus peripherals and cold blocks; keep SPEED globally for
 # ppc604_core hot pipeline, l2cache, ddrarb, mpc105, sdram, s3video, and ascal/osd (148.5 MHz HDMI)
