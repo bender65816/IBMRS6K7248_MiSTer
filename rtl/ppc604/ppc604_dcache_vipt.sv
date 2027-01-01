@@ -1314,10 +1314,6 @@ module ppc604_dcache_vipt #(
 	                     (state[B_SB_UNC_REQ] & mem_ack & (fsm_unc_lo_q | fsm_sb_no_lo_q));
 	wire do_pop_c      = sb_bg_drain | do_pop_fsm_c;
 
-	// Pre-compare snoop_addr against d2_pa_dw and p0_st_pa_dw_q before per-slot muxing
-	wire snoop_hit_d2_c = snoop_req & snoop_we & (d2_pa_dw[28:2]     == snoop_addr);
-	wire snoop_hit_p0_c = snoop_req & snoop_we & (p0_st_pa_dw_q[28:2] == snoop_addr);
-
 	// 3-LUT cofactored D2 leaving-idle cone under d2_resolved_q==1 & 2-LUT lwarx retire strobe
 	wire d2_oth_res_lve_c =
 		(wb_ready & (d2_fast_imm_q | (~d2_non_spec_blk & (d2_fast_ld_q | d2_fast_cop_q |
@@ -1623,7 +1619,7 @@ module ppc604_dcache_vipt #(
 		for (int i = 0; i < SB_SLOTS; i++) begin
 			slot_coal_rdy_c[i]   = sb_coal_prev_ok_q[i] & sb_way_valid_q[i] & sb_way_valid_q[1 - i];
 			sb_slot_way_inv_c[i] = sb_valid_q[i] &
-			                       ((snoop_req & snoop_we & (sb_pa_dw_q[i][28:2] == snoop_addr)) |
+			                       ((state[B_SNOOP_RD] & fsm_snoop_we_q & (sb_pa_dw_q[i][28:2] == {fsm_rpn_q, fsm_cur_set_q[6:0]})) |
 			                        (tag_inv_or_repl & (sb_set_q[i] == tag_waddr) & tag_we[sb_way_q[i]]));
 		end
 		coal_bwd_c    = state[B_IDLE] & ~wb_flush & coal_ptr_ok_c &
@@ -1658,8 +1654,36 @@ module ppc604_dcache_vipt #(
 	wire [7:0]          cam_push_p0_be_c = {8{cam_eq_p0_hi_c & cam_eq_p0_lo_c}} & p0_st_be_q;
 	generate
 		for (gw = 0; gw < SB_SLOTS; gw++) begin : g_cam_sb_eq
-			assign cam_eq_sb_hi_c[gw]  = sb_valid_q[gw] & (sb_pa_dw_q[gw][28:14] == d1b_pa_dw_cam_c[28:14]);
-			assign cam_eq_sb_lo_c[gw]  = ~d1b_ci_cam_c & (sb_pa_dw_q[gw][13:0]  == d1b_pa_dw_cam_c[13:0]);
+			wire [9:0] cam_chk_in = {
+				sb_valid_q[gw] & ~d1b_ci_cam_c & (sb_pa_dw_q[gw][28:27] == d1b_pa_dw_cam_c[28:27]),
+				(sb_pa_dw_q[gw][26:24] == d1b_pa_dw_cam_c[26:24]),
+				(sb_pa_dw_q[gw][23:21] == d1b_pa_dw_cam_c[23:21]),
+				(sb_pa_dw_q[gw][20:18] == d1b_pa_dw_cam_c[20:18]),
+				(sb_pa_dw_q[gw][17:15] == d1b_pa_dw_cam_c[17:15]),
+				(sb_pa_dw_q[gw][14:12] == d1b_pa_dw_cam_c[14:12]),
+				(sb_pa_dw_q[gw][11:9]  == d1b_pa_dw_cam_c[11:9]),
+				(sb_pa_dw_q[gw][8:6]   == d1b_pa_dw_cam_c[8:6]),
+				(sb_pa_dw_q[gw][5:3]   == d1b_pa_dw_cam_c[5:3]),
+				(sb_pa_dw_q[gw][2:0]   == d1b_pa_dw_cam_c[2:0])
+			};
+			wire [9:0] cam_chk_w;
+			genvar gc;
+			for (gc = 0; gc < 10; gc++) begin : g_cam_chk_lc
+`ifdef VERILATOR
+				assign cam_chk_w[gc] = cam_chk_in[gc];
+`else
+				lcell u_cam_lc (.in(cam_chk_in[gc]), .out(cam_chk_w[gc]));
+`endif
+			end
+			wire cam_hi_in = &cam_chk_w[9:5];
+			wire cam_lo_in = &cam_chk_w[4:0];
+`ifdef VERILATOR
+			assign cam_eq_sb_hi_c[gw] = cam_hi_in;
+			assign cam_eq_sb_lo_c[gw] = cam_lo_in;
+`else
+			lcell u_cam_hi_lc (.in(cam_hi_in), .out(cam_eq_sb_hi_c[gw]));
+			lcell u_cam_lo_lc (.in(cam_lo_in), .out(cam_eq_sb_lo_c[gw]));
+`endif
 			assign cam_base_pa_c[gw]   = cam_eq_sb_hi_c[gw] & cam_eq_sb_lo_c[gw];
 			assign push_tgt_slot_c[gw] = d2_pass2_q | (coal_bwd_c ? ((gw != 0) == sb_commit_ptr) : ((gw != 0) == sb_tail));
 			assign push_p0_slot_c[gw]  = d2_pass2_q & (coal_bwd_c ? ((gw != 0) == sb_commit_ptr) : ((gw != 0) == sb_tail));
@@ -1677,17 +1701,20 @@ module ppc604_dcache_vipt #(
 
 	always_comb begin
 		for (int i = 0; i < SB_SLOTS; i++) begin
-			automatic logic slot_push_p0, slot_push_v;
-			slot_push_p0 = push_p0_slot_c[i];
-			slot_push_v  = d2_store_push_idle_c & push_tgt_slot_c[i];
+			automatic logic slot_push_p0, slot_push_v, cam_push_any_v;
+			slot_push_p0   = push_p0_slot_c[i];
+			slot_push_v    = d2_store_push_idle_c & push_tgt_slot_c[i];
+			cam_push_any_v = cam_ld_p0_w[i] | cam_ld_d2_w[i];
 
 			d1b_sb_pa_hit_nxt[i] = slot_push_v
 			                       ? (slot_push_p0 ? (cam_eq_p0_hi_c & cam_eq_p0_lo_c) : (cam_eq_d2_hi_c & cam_eq_d2_lo_c))
 			                       : (cam_base_pa_c[i] & ~(coal_bwd_c & ((i != 0) == coal_cptr_c)));
 			for (int b = 0; b < 8; b++) begin
-				d1b_sb_byte_hit_nxt[b][i] = cam_ld_p0_w[i]
-				                            ? cam_push_p0_be_c[b]
-				                            : (cam_ld_d2_w[i] ? cam_push_d2_be_c[b] : (cam_base_pa_c[i] & sb_be_q[i][b]));
+				automatic logic cam_push_b_v;
+				cam_push_b_v = (cam_ld_p0_w[i] & cam_push_p0_be_c[b]) | (cam_ld_d2_w[i] & cam_push_d2_be_c[b]);
+				d1b_sb_byte_hit_nxt[b][i] = cam_push_any_v
+				                            ? cam_push_b_v
+				                            : (cam_eq_sb_hi_c[i] & cam_eq_sb_lo_c[i] & sb_be_q[i][b]);
 			end
 		end
 
@@ -1698,15 +1725,16 @@ module ppc604_dcache_vipt #(
 		end
 		for (int k = 0; k < 4; k++) begin
 			automatic logic [2:0] bi;
-			automatic logic       d2_be_k, p0_be_k;
+			automatic logic       d2_be_k, p0_be_k, cam_push_k_v;
 			automatic logic [1:0] hit_k;
 			bi      = d1b_bsel_idx_q[k];
 			d2_be_k = cam_eq_d2_hi_c & cam_eq_d2_lo_c & d2_st_dw_be_q[bi];
 			p0_be_k = cam_eq_p0_hi_c & cam_eq_p0_lo_c & p0_st_be_q[bi];
 			for (int i = 0; i < SB_SLOTS; i++) begin
-				hit_k[i] = cam_ld_p0_w[i]
-				           ? p0_be_k
-				           : (cam_ld_d2_w[i] ? d2_be_k : (cam_base_pa_c[i] & sb_be_q[i][bi]));
+				cam_push_k_v = (cam_ld_p0_w[i] & p0_be_k) | (cam_ld_d2_w[i] & d2_be_k);
+				hit_k[i] = (cam_ld_p0_w[i] | cam_ld_d2_w[i])
+				           ? cam_push_k_v
+				           : (cam_eq_sb_hi_c[i] & cam_eq_sb_lo_c[i] & sb_be_q[i][bi]);
 			end
 			d1b_sb_m_any_nxt[k]  = |hit_k;
 			d1b_sb_m_slot_nxt[k] = enc_newest_slot(sb_head, hit_k);
@@ -1918,19 +1946,17 @@ module ppc604_dcache_vipt #(
 		for (int b = 0; b < 8; b++) begin
 			// Because sb_head is the oldest SB slot, if d2_sb_sel_slot_q[b] == sb_head then no newer slot
 			// hit byte b; otherwise a newer slot stays the unique newest winner when sb_head pops!
-			if (do_pop_fsm_c & (d2_sb_sel_slot_q[b] == sb_head))
-				d2_sb_any_byte_q[b] <= 1'b0;
-			else if (d1b_step_to_d2)
-				d2_sb_any_byte_q[b] <= d1b_sb_any_byte_nxt[b];
+			d2_sb_any_byte_q[b] <= d1b_step_to_d2
+			                       ? d1b_sb_any_byte_nxt[b]
+			                       : (d2_sb_any_byte_q[b] & ~(do_pop_fsm_c & (d2_sb_sel_slot_q[b] == sb_head)));
 
 			if (d1b_step_to_d2)
 				d2_sb_sel_slot_q[b] <= d1b_sb_sel_slot_nxt[b];
 		end
 		for (int k = 0; k < 4; k++) begin
-			if (do_pop_fsm_c & (d2_sb_m_slot_q[k] == sb_head))
-				d2_sb_m_any_q[k] <= 1'b0;
-			else if (d1b_step_to_d2)
-				d2_sb_m_any_q[k] <= d1b_sb_m_any_nxt[k];
+			d2_sb_m_any_q[k] <= d1b_step_to_d2
+			                    ? d1b_sb_m_any_nxt[k]
+			                    : (d2_sb_m_any_q[k] & ~(do_pop_fsm_c & (d2_sb_m_slot_q[k] == sb_head)));
 
 			if (d1b_step_to_d2)
 				d2_sb_m_slot_q[k] <= d1b_sb_m_slot_nxt[k];
@@ -1957,8 +1983,8 @@ module ppc604_dcache_vipt #(
 				sb_set_q[i]          <= use_p0_v ? p0_st_set_q   : d2_set_idx_q;
 				sb_way_q[i]          <= use_p0_v ? p0_st_way_q   : d2_eff_way;
 				sb_be_q[i]           <= use_p0_v ? p0_st_be_q    : d2_st_dw_be_q;
-				sb_way_valid_q[i]    <= use_p0_v ? (p0_st_way_v_q & ~snoop_hit_p0_c)
-				                                 : (d2_eff_hit & d2_dce_q & ~d2_wimg_hi_q[2] & ~snoop_hit_d2_c);
+				sb_way_valid_q[i]    <= use_p0_v ? p0_st_way_v_q
+				                                 : (d2_eff_hit & d2_dce_q & ~d2_wimg_hi_q[2]);
 			end else begin
 				if (coal_bwd_slot_c[i])
 					sb_be_q[i] <= sb_be_q[i] | sb_be_q[1 - i];
@@ -2103,8 +2129,8 @@ module ppc604_dcache_vipt #(
 			p0_st_be_q    <= d2_st_dw_be;
 		end
 		if (state[B_IDLE] & d2_step_pass2) begin
-			p0_st_way_v_q <= d2_eff_hit & d2_dce_q & ~d2_is_ci & ~snoop_hit_d2_c;
-		end else if ((snoop_req & snoop_we & (p0_st_pa_dw_q[28:2] == snoop_addr)) |
+			p0_st_way_v_q <= d2_eff_hit & d2_dce_q & ~d2_is_ci;
+		end else if ((state[B_SNOOP_RD] & fsm_snoop_we_q & (p0_st_pa_dw_q[28:2] == {fsm_rpn_q, fsm_cur_set_q[6:0]})) |
 		             (tag_inv_or_repl & (p0_st_set_q == tag_waddr) & tag_we[p0_st_way_q])) begin
 			p0_st_way_v_q <= 1'b0;
 		end
@@ -3363,6 +3389,14 @@ module ppc604_dcache_vipt #(
 				$fatal(1, "d2_non_spec_q mismatch");
 			if (d2_is_stwcx & (d2_stwcx_cond_ok != (resv_valid_q & (resv_pa_q == {d2_rpn_q, d2_ea_munged_lo_q[11:5]}))))
 				$fatal(1, "d2_resv_match_q mismatch");
+		end
+		if (~reset & d1b_step_to_d2 & do_pop_fsm_c)
+			$fatal(1, "d1b_step_to_d2 overlapped do_pop_fsm_c!");
+		if (~reset & d1b_valid_q) begin
+			for (int i = 0; i < SB_SLOTS; i++) begin
+				if (cam_base_pa_c[i] != (sb_valid_q[i] & ~d1b_ci_cam_c & (sb_pa_dw_q[i] == d1b_pa_dw_cam_c)))
+					$fatal(1, "cam_base_pa_c 2-LUT tree mismatch on slot %0d", i);
+			end
 		end
 		if (~reset & ((sb_comm_cnt_q != sb_comm_count) | (sb_has_comm_q != (sb_comm_count != 2'd0))))
 			$fatal(1, "sb_comm_cnt_q mismatch: q=%0d has=%0b exp=%0d", sb_comm_cnt_q, sb_has_comm_q, sb_comm_count);
