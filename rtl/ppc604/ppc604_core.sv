@@ -628,6 +628,7 @@ logic        ex_fpu_cq_fire_raw, ex_fpu_cq_fire, ex_fpu_dir_fire;
 logic        d1_fwd_v, d1b_fwd_v, d2_fwd_v;
 logic        d1b_ld_fwd_v, d2_ld_fwd_v;
 (* dont_merge *) logic d1b_ld_fwd_is_q;
+(* dont_merge *) logic d2_ld_fwd_is_q;
 logic        wb_has_g0_q, wb_has_fp_q;
 logic        wb_fwd0_v, wb_fwd1_v, wb_fpr_fwd_v;
 logic [5:0]  d1_fwd_idx, d1b_fwd_idx, d2_fwd_idx;
@@ -1314,7 +1315,7 @@ wire        d2_hit_a      = d2_fwd_v        & is_d2_eq_a_q;
 wire        wb0_hit_a     = wb_fwd0_is_q    & is_wb0_eq_a_q;
 wire        wb1_hit_a     = wb_fwd1_is_q    & is_wb1_eq_a_q;
 wire        a_d2_aux_sel  = d2_fwd_v & d2_q.upd_we & is_d2_eq_a_q;
-wire        a_d2_rd_sel   = (d2_fwd_v & ~d2_q.upd_we & is_d2_eq_a_q) | (d2_ld_fwd_v & is_d2_ld_eq_a_q);
+wire        a_d2_rd_sel   = (d2_fwd_v & ~d2_q.upd_we & is_d2_eq_a_q) | (d2_ld_fwd_is_q & is_d2_ld_eq_a_q);
 wire [31:0] a_ex_d1_w     = ex_hit_a  ? ex_fast_val_q : d1_rd_val_lo;
 wire [31:0] a_d1b_w       = (d1b_hit_a & d1b_q.upd_we) ? d1b_q.aux32 : d1b_q.rd_val[31:0];
 wire [31:0] a_wb_fop      = wb0_hit_a ? wb_q.rd_val[31:0] : (wb1_hit_a ? wb_q.aux32 : is_fop_a_q[31:0]);
@@ -1332,7 +1333,7 @@ wire        d2_hit_b      = d2_fwd_v        & is_d2_eq_b_q;
 wire        wb0_hit_b     = wb_fwd0_is_q    & is_wb0_eq_b_q;
 wire        wb1_hit_b     = wb_fwd1_is_q    & is_wb1_eq_b_q;
 wire        b_d2_aux_sel  = d2_fwd_v & d2_q.upd_we & is_d2_eq_b_q;
-wire        b_d2_rd_sel   = (d2_fwd_v & ~d2_q.upd_we & is_d2_eq_b_q) | (d2_ld_fwd_v & is_d2_ld_eq_b_q);
+wire        b_d2_rd_sel   = (d2_fwd_v & ~d2_q.upd_we & is_d2_eq_b_q) | (d2_ld_fwd_is_q & is_d2_ld_eq_b_q);
 wire [31:0] b_ex_d1_w     = ex_hit_b  ? ex_fast_val_q : d1_rd_val_lo;
 wire [31:0] b_d1b_w       = (d1b_hit_b & d1b_q.upd_we) ? d1b_q.aux32 : d1b_q.rd_val[31:0];
 wire [31:0] b_wb_fop      = wb0_hit_b ? wb_q.rd_val[31:0] : (wb1_hit_b ? wb_q.aux32 : is_fop_a_q[63:32]);
@@ -2230,7 +2231,8 @@ always_ff @(posedge clk) begin
 			$fatal(1, "ppc604_core: 4x8 carry-select is_add_sum mismatch");
 		if ((wb_fwd0_v != (wb_v & wb_has_g0_q)) | (wb_fwd1_v != (wb_v & wb_q.upd_we)))
 			$fatal(1, "ppc604_core: wb_fwd0/1_v_q mismatch");
-		if ((wb_fwd0_is_q != wb_fwd0_v) | (wb_fwd1_is_q != wb_fwd1_v) | (d1b_ld_fwd_is_q != d1b_ld_fwd_v))
+		if ((wb_fwd0_is_q != wb_fwd0_v) | (wb_fwd1_is_q != wb_fwd1_v) |
+		    (d1b_ld_fwd_is_q != d1b_ld_fwd_v) | (d2_ld_fwd_is_q != d2_ld_fwd_v))
 			$fatal(1, "ppc604_core: IS dedicated fwd replica mismatch");
 		if ((dc_d2_resp_valid ? dc_ex_rdy_r1 : dc_ex_rdy_r0) != dc_ex_ready)
 			$fatal(1, "ppc604_core: dc_ex_rdy_r0/r1 cofactor mismatch");
@@ -2269,6 +2271,35 @@ wire is_rdy_r1_w      = is_go_free2_w | ((is_go_mem_d1_w | is_go_mem_hit_w) & dc
 
 wire is_ex_ready      = dc_d2_resp_valid ? ex_rdy_r1_w : ex_rdy_r0_w;
 wire is_fire          = is_ready_go & is_ex_ready;
+
+// Standalone pure-ENA=1 EX valid FF with dc_d2_resp_valid Shannon-cofactored at |D
+wire d1_rdy_r0_w   = ~d1_v | ~d1b_v | ~d2_hold_r0_ff;
+wire d1_rdy_r1_w   = ~d1_v | ~d1b_v | ~d2_hold_r1_ff;
+wire ex_leave_r0_w = (ex_v & ~ex_q.is_mem & ex_unit_done & ~flush_pipe_q & ~d1_early_redir &
+                      (ex_q.is_fast_unit ? d1_rdy_r0_w : d1_fast_free)) |
+                     (ex_v &  ex_q.is_mem & ~ex_cap_busy & ~flush_pipe_q & ~d1_early_redir &
+                      dc_ex_rdy_r0 & d1_rdy_r0_w);
+wire ex_leave_r1_w = (ex_v & ~ex_q.is_mem & ex_unit_done & ~flush_pipe_q & ~d1_early_redir &
+                      (ex_q.is_fast_unit ? d1_rdy_r1_w : d1_fast_free)) |
+                     (ex_v &  ex_q.is_mem & ~ex_cap_busy & ~flush_pipe_q & ~d1_early_redir &
+                      dc_ex_rdy_r1 & d1_rdy_r1_w);
+wire ex_v_r0_w     = ~flush_pipe_q & ~d1_early_redir & ((is_ready_go & ex_rdy_r0_w) | (ex_v & ~ex_leave_r0_w));
+wire ex_v_r1_w     = ~flush_pipe_q & ~d1_early_redir & ((is_ready_go & ex_rdy_r1_w) | (ex_v & ~ex_leave_r1_w));
+wire ex_v_nxt      = dc_d2_resp_valid ? ex_v_r1_w : ex_v_r0_w;
+
+always_ff @(posedge clk) begin
+	if (reset) ex_v <= 1'b0;
+	else       ex_v <= ex_v_nxt;
+end
+
+/* synthesis translate_off */
+always_ff @(posedge clk) begin
+	if (~reset) begin
+		if (ex_v_nxt != (~flush_pipe_q & ~d1_early_redir & (ex_can_leave ? is_fire : (ex_v | is_fire))))
+			$fatal(1, "ppc604_core: ex_v_nxt cofactor mismatch");
+	end
+end
+/* synthesis translate_on */
 
 // Fold integer + 64b lfd D2 miss-capture enables directly into ex_en_b[12..17] (pure dedicated FF ENA!)
 wire [5:0] ex_cap_hit_w = {
@@ -3467,7 +3498,6 @@ end
 always_ff @(posedge clk) begin
 	if (reset) begin
 		is_v                <= 1'b0;
-		ex_v                <= 1'b0;
 		ex_d2_cap_q         <= 6'd0;
 		ex_d1b_cap_q        <= 3'd0;
 		ex_d1a_cap_q        <= 3'd0;
@@ -3536,6 +3566,7 @@ always_ff @(posedge clk) begin
 		d1b_ld_fwd_v        <= 1'b0;
 		d1b_ld_fwd_is_q     <= 1'b0;
 		d2_ld_fwd_v         <= 1'b0;
+		d2_ld_fwd_is_q      <= 1'b0;
 		wr_q.valid          <= 1'b0;
 		wr_q.gpr_we0        <= 1'b0;
 		wr_q.gpr_we1        <= 1'b0;
@@ -3745,7 +3776,6 @@ always_ff @(posedge clk) begin
 		// ---- Pipeline Stage Control Bits (IS, EX_SKID, EX, D1A, D1B, D2, WB; payload FFs are reset/flush-free!) ----
 		if (flush_pipe_q) begin
 			is_v              <= 1'b0;
-			ex_v                <= 1'b0;
 			ex_d2_cap_q         <= 6'd0;
 			ex_d1b_cap_q        <= 3'd0;
 			ex_d1a_cap_q        <= 3'd0;
@@ -3789,6 +3819,7 @@ always_ff @(posedge clk) begin
 			d1b_ld_fwd_v      <= 1'b0;
 			d1b_ld_fwd_is_q   <= 1'b0;
 			d2_ld_fwd_v       <= 1'b0;
+			d2_ld_fwd_is_q    <= 1'b0;
 			wb_spr_v_q      <= 1'b0;
 			wb_spr_v_core_q <= 1'b0;
 			wb_lfs_pend_q       <= 1'b0;
@@ -3891,6 +3922,7 @@ always_ff @(posedge clk) begin
 			d2_non_mem_dc_q <= d2_slot_ready ? (d1b_v & ~d1b_q.is_mem) : d2_non_mem_dc_q;
 			d2_fwd_v        <= d2_slot_ready ? d1b_fwd_v               : d2_fwd_v;
 			d2_ld_fwd_v     <= d2_slot_ready ? d1b_ld_fwd_v            : d2_ld_fwd_v;
+			d2_ld_fwd_is_q  <= d2_slot_ready ? d1b_ld_fwd_v            : d2_ld_fwd_is_q;
 
 			// D1A -> D1B fast 1-LUT valid/flag transitions (D1A L1D hits promote straight into pure-FF D1B/D2 IS bypass incl. update loads!)
 			d1b_gld_v_q     <= d1b_slot_ready ? d1_gld_v_q                : d1b_gld_v_q;
@@ -3935,7 +3967,6 @@ always_ff @(posedge clk) begin
 
 			// IS -> EX valid flags, D1A/D1B/D2 load-capture masks, D1A->EX CR & Fast-IS forwarding valid bits (killed on d1_early_redir!)
 			if (d1_early_redir) begin
-				ex_v            <= 1'b0;
 				ex_d2_cap_q     <= 6'd0;
 				ex_d1b_cap_q    <= 3'd0;
 				ex_d1a_cap_q    <= 3'd0;
@@ -3949,7 +3980,6 @@ always_ff @(posedge clk) begin
 				ex_fast_ctr_v_q <= 1'b0;
 				is_v            <= 1'b0;
 			end else begin
-				ex_v <= ex_can_leave ? is_fire : (ex_v | is_fire);
 				if (~ex_v | ex_can_leave) begin
 					ex_d1a_cap_q    <= (is_fire & ~d1b_slot_ready) ? is_d1a_miss_vec : 3'd0;
 					ex_d1b_cap_q    <= (is_fire &  d1b_slot_ready) ? is_d1a_miss_vec : 3'd0;

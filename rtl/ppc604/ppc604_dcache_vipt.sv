@@ -23,6 +23,44 @@
   `endif
 `endif
 
+/* verilator lint_off DECLFILENAME */
+module ppc604_d2_sb_byte_mux (
+	input  wire  [2:0]  bsel_idx_0,
+	input  wire  [2:0]  bsel_idx_1,
+	input  wire  [2:0]  bsel_idx_2,
+	input  wire  [2:0]  bsel_idx_3,
+	input  wire  [63:0] cache_dw,
+	input  wire  [63:0] sb0_dw,
+	input  wire  [63:0] sb1_dw,
+	input  wire  [3:0]  sb_m_any,
+	input  wire  [3:0]  sb_m_slot,
+	output logic [7:0]  m_byte_0,
+	output logic [7:0]  m_byte_1,
+	output logic [7:0]  m_byte_2,
+	output logic [7:0]  m_byte_3
+);
+	always_comb begin
+		automatic logic [2:0] bi [0:3];
+		automatic logic [7:0] out_b [0:3];
+		bi[0] = bsel_idx_0;
+		bi[1] = bsel_idx_1;
+		bi[2] = bsel_idx_2;
+		bi[3] = bsel_idx_3;
+		for (int k = 0; k < 4; k++) begin
+			automatic logic [7:0] cache_b, sb0_b, sb1_b;
+			cache_b  = cache_dw[8*bi[k] +: 8];
+			sb0_b    = sb0_dw[8*bi[k] +: 8];
+			sb1_b    = sb1_dw[8*bi[k] +: 8];
+			out_b[k] = sb_m_any[k] ? (sb_m_slot[k] ? sb1_b : sb0_b) : cache_b;
+		end
+		m_byte_0 = out_b[0];
+		m_byte_1 = out_b[1];
+		m_byte_2 = out_b[2];
+		m_byte_3 = out_b[3];
+	end
+endmodule
+/* verilator lint_on DECLFILENAME */
+
 module ppc604_dcache_vipt #(
 	parameter bit UTLB_EXACT_ASSERT = 1'b1
 ) (
@@ -957,16 +995,23 @@ module ppc604_dcache_vipt #(
 	logic [3:0]            d2_sb_hit_lfs;
 	logic [4:0]            d2_mrg_lfs_p;
 
+	ppc604_d2_sb_byte_mux u_d2_sb_byte_mux (
+		.bsel_idx_0 (d2_bsel_idx_q[0]),
+		.bsel_idx_1 (d2_bsel_idx_q[1]),
+		.bsel_idx_2 (d2_bsel_idx_q[2]),
+		.bsel_idx_3 (d2_bsel_idx_q[3]),
+		.cache_dw   (d2_cache_dw),
+		.sb0_dw     (sb_data_q[0]),
+		.sb1_dw     (sb_data_q[1]),
+		.sb_m_any   (d2_sb_m_any_q),
+		.sb_m_slot  (d2_sb_m_slot_q),
+		.m_byte_0   (d2_m_byte[0]),
+		.m_byte_1   (d2_m_byte[1]),
+		.m_byte_2   (d2_m_byte[2]),
+		.m_byte_3   (d2_m_byte[3])
+	);
+
 	always_comb begin
-		for (int k = 0; k < 4; k++) begin
-			automatic logic [2:0] bi;
-			automatic logic [7:0] cache_b, sb0_b, sb1_b;
-			bi          = d2_bsel_idx_q[k];
-			cache_b     = d2_cache_dw[8*bi +: 8];
-			sb0_b       = sb_data_q[0][8*bi +: 8];
-			sb1_b       = sb_data_q[1][8*bi +: 8];
-			d2_m_byte[k] = d2_sb_m_any_q[k] ? (d2_sb_m_slot_q[k] ? sb1_b : sb0_b) : cache_b;
-		end
 		for (int k = 0; k < 2; k++) begin
 			d2_rdata_comb[8*k +: 8] = d2_use_m_q[k]
 			                          ? d2_m_byte[k]
