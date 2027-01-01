@@ -2057,9 +2057,9 @@ wire d1b_slot_ready   = ~d1b_v | d2_slot_ready;
 wire d1_slot_ready    = ~d1_v  | d1b_slot_ready;
 wire d1_advance       = d1_v & d1b_slot_ready & ~flush_pipe_q;
 
-(* keep = 1 *) logic [15:0] d2_en_b;
-(* keep = 1 *) logic [15:0] d1b_en_b;
-(* keep = 1 *) logic [15:0] d1_en_b;
+logic [15:0] d2_en_b;
+logic [15:0] d1b_en_b;
+logic [15:0] d1_en_b;
 always_comb begin
 	for (int b = 0; b < 16; b++) begin
 		d2_en_b[b]  = ~((d2_v & wb_stall_fast_q) | (d2_is_mem_v_q & ~dc_d2_resp_valid));
@@ -2090,13 +2090,13 @@ wire ex_can_leave         = ex_mem_leave | ex_non_mem_leave;
 // Adding ex_fpu_cq_fire_raw lets independent FPU ops issue back-to-back at 1.0 IPC with 0 dead EX bubbles!
 wire d1_free_no_m  = ~d1_v | ~d1b_v | ~d2_v | (~wb_stall_fast_q & ~d2_is_mem_v_q);
 wire d1_need_hit   = d1_v & d1b_v & d2_v & ~wb_stall_fast_q & d2_is_mem_v_q;
-(* keep = 1 *) wire ex_free2_w    = ~ex_v | (ex_v & ex_q.is_fast_unit & ~ex_cap_busy &
+wire ex_free2_w    = ~ex_v | (ex_v & ex_q.is_fast_unit & ~ex_cap_busy &
                                              (~ex_q.is_mul | mul_st[1]) & ~flush_pipe_q & d1_free_no_m) |
                                      ex_fpu_cq_fire_raw;
-(* keep = 1 *) wire ex_mem_d1_w   = ex_v & ex_q.is_mem & ~ex_cap_busy & ~flush_pipe_q & d1_free_no_m;
-(* keep = 1 *) wire ex_fast_hit_w = ex_v & ex_q.is_fast_unit & ~ex_cap_busy &
+wire ex_mem_d1_w   = ex_v & ex_q.is_mem & ~ex_cap_busy & ~flush_pipe_q & d1_free_no_m;
+wire ex_fast_hit_w = ex_v & ex_q.is_fast_unit & ~ex_cap_busy &
                                     (~ex_q.is_mul | mul_st[1]) & ~flush_pipe_q & d1_need_hit;
-(* keep = 1 *) wire ex_mem_hit_w  = ex_v & ex_q.is_mem & ~ex_cap_busy & ~flush_pipe_q & d1_need_hit;
+wire ex_mem_hit_w  = ex_v & ex_q.is_mem & ~ex_cap_busy & ~flush_pipe_q & d1_need_hit;
 
 // Fold is_go_hi with ex_*_w so is_go_*_w are 1-LUT6 straight from is_blk0..3 (cuts 2 LUTs off all_*busy_q & cq_cr_any_q -> u_id_rf!)
 wire ctl_free2_w    = is_go_hi & ex_free2_w;
@@ -2104,17 +2104,17 @@ wire ctl_mem_d1_w   = is_go_hi & ex_mem_d1_w;
 wire ctl_fast_hit_w = is_go_hi & ex_fast_hit_w;
 wire ctl_mem_hit_w  = is_go_hi & ex_mem_hit_w;
 
-(* keep = 1 *) wire is_go_free2_w    = ~is_v | (ctl_free2_w    & ~(is_blk0 | is_blk1 | is_blk2 | is_blk3));
-(* keep = 1 *) wire is_go_mem_d1_w   =  is_v &  ctl_mem_d1_w   & ~(is_blk0 | is_blk1 | is_blk2 | is_blk3);
-(* keep = 1 *) wire is_go_fast_hit_w =  is_v &  ctl_fast_hit_w & ~(is_blk0 | is_blk1 | is_blk2 | is_blk3);
-(* keep = 1 *) wire is_go_mem_hit_w  =  is_v &  ctl_mem_hit_w  & ~(is_blk0 | is_blk1 | is_blk2 | is_blk3);
+wire is_go_free2_w    = ~is_v | (ctl_free2_w    & ~(is_blk0 | is_blk1 | is_blk2 | is_blk3));
+wire is_go_mem_d1_w   =  is_v &  ctl_mem_d1_w   & ~(is_blk0 | is_blk1 | is_blk2 | is_blk3);
+wire is_go_fast_hit_w =  is_v &  ctl_fast_hit_w & ~(is_blk0 | is_blk1 | is_blk2 | is_blk3);
+wire is_go_mem_hit_w  =  is_v &  ctl_mem_hit_w  & ~(is_blk0 | is_blk1 | is_blk2 | is_blk3);
 
 wire is_ex_ready      = ex_free2_w | (ex_mem_d1_w & dc_ex_ready) | (ex_fast_hit_w & dc_d2_resp_valid) |
                         (ex_mem_hit_w & dc_ex_ready & dc_d2_resp_valid);
 wire is_fire          = is_ready_go & is_ex_ready;
 
 // Fold integer + 64b lfd D2 miss-capture enables directly into ex_en_b[12..17] (pure dedicated FF ENA!)
-(* keep = 1 *) wire [5:0] ex_cap_hit_w = {
+wire [5:0] ex_cap_hit_w = {
 	ex_fast_hit_w | (ex_d2_cap_q[5] & ~wb_stall_fast_q),
 	ex_fast_hit_w | (ex_d2_cap_q[5] & ~wb_stall_fast_q),
 	ex_fast_hit_w | (ex_d2_cap_q[4] & ~wb_stall_fast_q),
@@ -2124,8 +2124,8 @@ wire is_fire          = is_ready_go & is_ex_ready;
 };
 
 // 21-bank replicated EX clock enables & 20-bank replicated IS clock enables (1 LUT6 each, <=32 FFs on fop banks!)
-(* keep = 1 *) logic [20:0] ex_en_b;
-(* keep = 1 *) logic [19:0] is_en_b;
+logic [20:0] ex_en_b;
+logic [19:0] is_en_b;
 always_comb begin
 	for (int b = 0; b < 21; b++)
 		ex_en_b[b] = ex_free2_w | (ex_mem_d1_w & dc_ex_ready) | (ex_fast_hit_w & dc_d2_resp_valid) |
