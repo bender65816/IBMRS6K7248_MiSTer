@@ -417,6 +417,7 @@ typedef enum logic [1:0] {
 (* syn_encoding = "user" *) l2_state_t state;
 wb_reason_t  wb_reason;
 c_rsrc_t     c_rsrc_q;
+(* preserve, dont_merge *) c_rsrc_t c_rsrc_hw_q [16];
 logic [2:0]  c_rwidx_q;
 
 logic [SETS_LOG2-1:0] init_idx;
@@ -563,23 +564,44 @@ wire [127:0] act_half_data = data_q[act_way];
 wire [15:0]  req_word_bwe  = word_bwe16(r_addr[3:2], r_be);
 wire         evict_swap_wr = (wb_reason == WB_EVICT) && r_we && r_line && !r_dcbz;
 
-// Direct 3-source c_rdata & dma_rdata output muxes (0 duplicate 256-bit/64-bit buffer FFs!)
+// Direct 3-source c_rdata & dma_rdata output muxes (16-way replicated c_rsrc_hw_q -> <=16 local loads/FF!)
+wire [31:0] hit_w0_data = act_half_data[127 - 32 * c_rwidx_q[1:0] -: 32];
+wire [31:0] cdc_w0_data = m_cdc_rdata[255 - 32 * c_rwidx_q[2:0] -: 32];
+
 always_comb begin
-	case (c_rsrc_q)
-		RSRC_IO: begin
-			c_rdata = io_rdata;
-		end
-		RSRC_HIT: begin
-			c_rdata[255:128] = cdc_wdata[255:128];
-			c_rdata[127:32]  = act_half_data[127:32];
-			c_rdata[31:0]    = act_half_data[127 - 32 * c_rwidx_q[1:0] -: 32];
-		end
-		default: begin
-			c_rdata[255:32] = m_cdc_rdata[255:32];
-			c_rdata[31:0]   = m_cdc_rdata[255 - 32 * c_rwidx_q[2:0] -: 32];
-		end
-	endcase
+	for (int h = 0; h < 2; h++) begin
+		case (c_rsrc_hw_q[h])
+			RSRC_IO:  c_rdata[16 * h +: 16] = io_rdata[16 * h +: 16];
+			RSRC_HIT: c_rdata[16 * h +: 16] = hit_w0_data[16 * h +: 16];
+			default:  c_rdata[16 * h +: 16] = cdc_w0_data[16 * h +: 16];
+		endcase
+	end
+	for (int h = 2; h < 8; h++) begin
+		case (c_rsrc_hw_q[h])
+			RSRC_IO:  c_rdata[16 * h +: 16] = io_rdata[16 * h +: 16];
+			RSRC_HIT: c_rdata[16 * h +: 16] = act_half_data[16 * h +: 16];
+			default:  c_rdata[16 * h +: 16] = m_cdc_rdata[16 * h +: 16];
+		endcase
+	end
+	for (int h = 8; h < 16; h++) begin
+		case (c_rsrc_hw_q[h])
+			RSRC_IO:  c_rdata[16 * h +: 16] = io_rdata[16 * h +: 16];
+			RSRC_HIT: c_rdata[16 * h +: 16] = cdc_wdata[16 * h +: 16];
+			default:  c_rdata[16 * h +: 16] = m_cdc_rdata[16 * h +: 16];
+		endcase
+	end
 end
+
+/* synthesis translate_off */
+always_ff @(posedge clk) begin
+	if (!reset) begin
+		for (int h = 0; h < 16; h++) begin
+			if (c_rsrc_hw_q[h] != c_rsrc_q)
+				$fatal(1, "IBMRS6K7248_l2cache: c_rsrc_hw_q replica mismatch");
+		end
+	end
+end
+/* synthesis translate_on */
 
 assign dma_rdata = dma_err ? 64'hFFFF_FFFF_FFFF_FFFF
                            : (dma_le_q ? rev64(m_cdc_rdata[63:0]) : m_cdc_rdata[63:0]);
@@ -676,6 +698,7 @@ always_ff @(posedge clk) begin
 		io_req      <= 1'b0;
 		io_busy     <= 1'b0;
 		c_rsrc_q    <= RSRC_IO;
+		for (int h = 0; h < 16; h++) c_rsrc_hw_q[h] <= RSRC_IO;
 		c_ack_int_q <= 1'b1;
 		c_ack_cpu_q <= 1'b1;
 	end
@@ -903,6 +926,7 @@ always_ff @(posedge clk) begin
 						plru_we_q   <= 1'b1;
 						plru_wd_q   <= touch_plru(plru_q, hit_way);
 						c_rsrc_q    <= RSRC_HIT;
+						for (int h = 0; h < 16; h++) c_rsrc_hw_q[h] <= RSRC_HIT;
 						if (!r_line) begin
 							c_rwidx_q   <= {1'b0, r_addr[3:2]};
 							c_ack_int_q <= 1'b1;
@@ -1179,6 +1203,7 @@ always_ff @(posedge clk) begin
 				state              <= S_WR_H0;
 			end else begin
 				c_rsrc_q    <= RSRC_CDC;
+				for (int h = 0; h < 16; h++) c_rsrc_hw_q[h] <= RSRC_CDC;
 				c_rwidx_q   <= r_line ? 3'd7 : r_addr[4:2];
 				c_ack_int_q <= 1'b1;
 				c_ack_cpu_q <= 1'b1;
@@ -1212,6 +1237,7 @@ always_ff @(posedge clk) begin
 				cdc_busy    <= 1'b0;
 				c_ack_seen  <= c_ack_sync2;
 				c_rsrc_q    <= RSRC_CDC;
+				for (int h = 0; h < 16; h++) c_rsrc_hw_q[h] <= RSRC_CDC;
 				c_rwidx_q   <= r_line ? 3'd7 : {2'b11, r_addr[2]};
 				c_ack_int_q <= 1'b1;
 				c_ack_cpu_q <= 1'b1;
@@ -1330,6 +1356,7 @@ always_ff @(posedge clk) begin
 		c_ack_int_q   <= 1'b0;
 		c_ack_cpu_q   <= 1'b0;
 		c_rsrc_q      <= RSRC_CDC;
+		for (int h = 0; h < 16; h++) c_rsrc_hw_q[h] <= RSRC_CDC;
 		c_rwidx_q     <= 3'd0;
 		snoop_ack     <= 1'b0;
 		dma_ack       <= 1'b0;
