@@ -54,11 +54,10 @@ set_global_assignment -name PLACEMENT_EFFORT_MULTIPLIER 4.0
 set_global_assignment -name ROUTER_TIMING_OPTIMIZATION_LEVEL MAXIMUM
 set_global_assignment -name SEED 8
 
-# Per-hierarchy speed isolation for 148.5 MHz pll_hdmi (ascal/osd) and 109.09 MHz ppc604_core / l2cache
+# Per-hierarchy speed isolation for 148.5 MHz pll_hdmi (ascal/osd) and 109.09 MHz l2cache / alu_rot
 set_global_assignment -name OPTIMIZATION_TECHNIQUE SPEED -entity ascal
 set_global_assignment -name OPTIMIZATION_TECHNIQUE SPEED -entity osd
 set_global_assignment -name OPTIMIZATION_TECHNIQUE SPEED -entity IBMRS6K7248_l2cache
-set_global_assignment -name OPTIMIZATION_TECHNIQUE BALANCED -entity ppc604_core
 set_global_assignment -name OPTIMIZATION_TECHNIQUE SPEED -entity ppc604_alu_rot
 set_instance_assignment -name AUTO_RESOURCE_SHARING OFF -to "ascal:ascal"
 set_instance_assignment -name MUX_RESTRUCTURE OFF -to "ascal:ascal"
