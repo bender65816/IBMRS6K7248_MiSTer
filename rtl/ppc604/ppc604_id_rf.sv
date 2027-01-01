@@ -212,8 +212,8 @@ module ppc604_id_rf
 	// Dedicated fanout-isolated hazard-mask, load-compare, WB-bypass & parity FFs
 	(* dont_merge *) logic        rf_ra_odd_q, rf_rb_odd_q, rf_rc_odd_q;
 	(* dont_merge *) logic [5:0]  rf_wb_ex_ra_q, rf_wb_ex_rb_q, rf_wb_ex_rc_q;
-	(* dont_merge *) logic        rf_wb_ex_ra_en_q, rf_wb_ex_rb_en_q;
-	(* dont_merge *) logic [5:0]  rf_wb_hd_ra_q, rf_wb_hd_rb_q, rf_wb_hd_rc_q;
+	logic                         rf_wb_ex_ra_en_q, rf_wb_ex_rb_en_q;
+	logic [5:0]                   rf_wb_hd_ra_q, rf_wb_hd_rb_q, rf_wb_hd_rc_q;
 	(* dont_merge *) logic [4:0]  rf_wb_fra_q, rf_wb_frb_q, rf_wb_frc_q;
 	(* dont_merge *) logic [32:0] rf_gpr_need_mask_q;
 	(* dont_merge *) logic [31:0] rf_fpr_need_mask_q;
