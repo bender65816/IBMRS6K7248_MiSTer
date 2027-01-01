@@ -82,7 +82,7 @@ set_instance_assignment -name QII_AUTO_PACKED_REGISTERS AUTO -to "emu:emu|IBMRS6
 set_instance_assignment -name QII_AUTO_PACKED_REGISTERS AUTO -to "emu:emu|IBMRS6K7248_system:system|ppc604_core:gen_ppc604_v2.cpu|is_*_eq*_q*"
 set_instance_assignment -name QII_AUTO_PACKED_REGISTERS AUTO -to "emu:emu|IBMRS6K7248_system:system|ppc604_core:gen_ppc604_v2.cpu|ppc604_dcache_vipt:u_dcache|d2_sb_*"
 set_instance_assignment -name QII_AUTO_PACKED_REGISTERS AUTO -to "emu:emu|IBMRS6K7248_system:system|ppc604_core:gen_ppc604_v2.cpu|ppc604_spr_pmu_wb:u_spr_pmu_wb|dar*"
-set_instance_assignment -name QII_AUTO_PACKED_REGISTERS AUTO -to "emu:emu|IBMRS6K7248_system:system|ppc604_core:gen_ppc604_v2.cpu|ppc604_spr_pmu_wb:u_spr_pmu_wb|dsisr*"
+set_instance_assignment -name QII_AUTO_PACKED_REGISTERS AUTO -to "emu:emu|IBMRS6K7248_system:system|ppc604_core:gen_ppc604_v2.cpu|snoop_req_*_q*"
 set_instance_assignment -name QII_AUTO_PACKED_REGISTERS AUTO -to "emu:emu|IBMRS6K7248_system:system|ppc604_core:gen_ppc604_v2.cpu|hid0_dcfi_dc_q*"
 set_instance_assignment -name QII_AUTO_PACKED_REGISTERS AUTO -to "emu:emu|IBMRS6K7248_system:system|IBMRS6K7248_l2cache:l2cache|data_*addr_m10k_q*"
 set_instance_assignment -name QII_AUTO_PACKED_REGISTERS AUTO -to "emu:emu|IBMRS6K7248_system:system|IBMRS6K7248_l2cache:l2cache|dec_bhit_q*"
@@ -102,6 +102,7 @@ set_instance_assignment -name ALLOW_SYNCH_CTRL_USAGE OFF -to "emu:emu|IBMRS6K724
 set_instance_assignment -name ALLOW_SYNCH_CTRL_USAGE OFF -to "emu:emu|IBMRS6K7248_system:system|ppc604_core:gen_ppc604_v2.cpu|ppc604_spr_pmu_wb:u_spr_pmu_wb|dar*"
 set_instance_assignment -name ALLOW_SYNCH_CTRL_USAGE OFF -to "emu:emu|IBMRS6K7248_system:system|ppc604_core:gen_ppc604_v2.cpu|ppc604_spr_pmu_wb:u_spr_pmu_wb|dsisr*"
 set_instance_assignment -name ALLOW_SYNCH_CTRL_USAGE OFF -to "emu:emu|IBMRS6K7248_system:system|ppc604_core:gen_ppc604_v2.cpu|hid0_dcfi_dc_q*"
+set_instance_assignment -name ALLOW_SYNCH_CTRL_USAGE OFF -to "emu:emu|IBMRS6K7248_system:system|ppc604_core:gen_ppc604_v2.cpu|snoop_req_*_q*"
 set_instance_assignment -name ALLOW_SYNCH_CTRL_USAGE OFF -to "emu:emu|IBMRS6K7248_system:system|IBMRS6K7248_l2cache:l2cache|data_*addr_m10k_q*"
 set_instance_assignment -name ALLOW_SYNCH_CTRL_USAGE OFF -to "emu:emu|IBMRS6K7248_system:system|IBMRS6K7248_l2cache:l2cache|dec_bhit_q*"
 set_instance_assignment -name ALLOW_SYNCH_CTRL_USAGE OFF -to "emu:emu|IBMRS6K7248_system:system|IBMRS6K7248_l2cache:l2cache|l1_snp_done*"
@@ -131,7 +132,8 @@ set_instance_assignment -name PHYSICAL_SYNTHESIS_REGISTER_RETIMING OFF -to "emu:
 set_global_assignment -name MUX_RESTRUCTURE OFF -entity ppc604_d2_sb_byte_mux
 set_global_assignment -name AUTO_RESOURCE_SHARING OFF -entity ppc604_d2_sb_byte_mux
 set_global_assignment -name OPTIMIZATION_TECHNIQUE SPEED -entity ppc604_d2_sb_byte_mux
-set_global_assignment -name OPTIMIZATION_TECHNIQUE SPEED -entity IBMRS6K7248_l2cache
+set_global_assignment -name OPTIMIZATION_TECHNIQUE BALANCED -entity IBMRS6K7248_l2cache
+set_global_assignment -name OPTIMIZATION_TECHNIQUE SPEED -entity IBMRS6K7248_l2_bhit
 set_global_assignment -name OPTIMIZATION_TECHNIQUE SPEED -entity DSPPC604_decode
 set_instance_assignment -name PHYSICAL_SYNTHESIS_COMBO_LOGIC_FOR_AREA OFF -to "emu:emu|IBMRS6K7248_system:system|ppc604_core:gen_ppc604_v2.cpu|ppc604_id_rf:u_id_rf"
 set_instance_assignment -name PHYSICAL_SYNTHESIS_REGISTER_RETIMING OFF -to "emu:emu|IBMRS6K7248_system:system|IBMRS6K7248_machine:machine"

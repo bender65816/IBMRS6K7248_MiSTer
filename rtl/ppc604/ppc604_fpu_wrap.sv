@@ -1963,6 +1963,7 @@ module ppc604_fpu_wrap
 	// Direct / queued FPU arithmetic & compare request port (EX -> FPU)
 	input  logic        req_valid,
 	output logic        req_ready,
+	output logic        cq_req_ready_o,
 	input  logic        req_cq_push,
 	input  logic [31:0] req_pc,
 	input  logic [31:0] req_insn,
@@ -2128,10 +2129,11 @@ assign cq_count = cq_total_cnt;
 assign cq_full  = (cq_ring_cnt == 2'd3) | (im_cnt == 2'd3);
 assign cq_empty = (cq_total_cnt == 4'd0);
 
-wire req_can_accept = pipe_req_ready & (im_cnt < 2'd3) & (~req_cq_push | (cq_ring_cnt < 2'd3));
-wire req_fire       = req_valid & req_can_accept;
-wire cq_alloc_fire  = req_fire & req_cq_push;
-assign req_ready    = req_can_accept;
+wire req_can_accept   = pipe_req_ready & (im_cnt < 2'd3) & (~req_cq_push | (cq_ring_cnt < 2'd3));
+wire req_fire         = req_valid & req_can_accept;
+wire cq_alloc_fire    = req_fire & req_cq_push;
+assign req_ready      = req_can_accept;
+assign cq_req_ready_o = pipe_req_ready & (im_cnt < 2'd3) & (cq_ring_cnt < 2'd3);
 
 wire im_head_raw_cq = (im_head == 2'd0) ? im_is_cq_v[0] : (im_head == 2'd1) ? im_is_cq_v[1] : im_is_cq_v[2];
 wire im_head_is_cq  = (im_cnt != 2'd0) & im_head_raw_cq;

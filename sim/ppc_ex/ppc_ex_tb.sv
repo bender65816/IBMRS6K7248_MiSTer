@@ -484,6 +484,7 @@ logic [4:0]  dut_cq_frd0_unused, dut_cq_frd1_unused, dut_cq_frd2_unused;
 logic        dut_cq_pipe_byp_v_unused;
 logic [4:0]  dut_cq_pipe_byp_frd_unused;
 logic [4:0]  dut_cq_head_frd_unused;
+logic        dut_cq_req_ready_unused;
 /* verilator lint_on UNUSEDSIGNAL */
 
 ppc604_fpu_wrap u_dut_fpu (
@@ -492,6 +493,7 @@ ppc604_fpu_wrap u_dut_fpu (
 	.flush            (fpu_flush),
 	.req_valid        (fpu_req_valid),
 	.req_ready        (dut_fpu_req_ready),
+	.cq_req_ready_o   (dut_cq_req_ready_unused),
 	.req_cq_push      (fpu_req_cq_push),
 	.req_pc           (fpu_req_pc),
 	.req_insn         (fpu_req_insn),
