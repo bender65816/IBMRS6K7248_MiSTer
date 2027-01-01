@@ -40,7 +40,7 @@ set_global_assignment -name AUTO_RESOURCE_SHARING ON
 set_global_assignment -name MUX_RESTRUCTURE ON
 set_global_assignment -name REMOVE_REDUNDANT_LOGIC_CELLS ON
 set_global_assignment -name AUTO_DELAY_CHAINS_FOR_HIGH_FANOUT_INPUT_PINS ON
-set_global_assignment -name PHYSICAL_SYNTHESIS_COMBO_LOGIC_FOR_AREA OFF
+set_global_assignment -name PHYSICAL_SYNTHESIS_COMBO_LOGIC_FOR_AREA ON
 set_global_assignment -name ADV_NETLIST_OPT_SYNTH_WYSIWYG_REMAP ON
 set_global_assignment -name SYNTH_GATED_CLOCK_CONVERSION ON
 set_global_assignment -name PRE_MAPPING_RESYNTHESIS ON
@@ -54,45 +54,81 @@ set_global_assignment -name PLACEMENT_EFFORT_MULTIPLIER 2.5
 set_global_assignment -name ROUTER_TIMING_OPTIMIZATION_LEVEL MAXIMUM
 set_global_assignment -name SEED 8
 
-# Per-hierarchy speed & packing isolation for 148.5 MHz pll_hdmi (ascal/osd) and s3video
-# (keep AUTO_RESOURCE_SHARING/MUX_RESTRUCTURE default on ppc604_core/l2cache to hold ~90% ALMs)
+# Per-hierarchy speed isolation for 148.5 MHz pll_hdmi (ascal/osd) and s3video
 set_instance_assignment -name AUTO_RESOURCE_SHARING OFF -to "emu:emu|IBMRS6K7248_system:system|IBMRS6K7248_s3video:s3video"
 set_instance_assignment -name MUX_RESTRUCTURE OFF -to "emu:emu|IBMRS6K7248_system:system|IBMRS6K7248_s3video:s3video"
-set_instance_assignment -name QII_AUTO_PACKED_REGISTERS "SPARSE AUTO" -to "emu:emu|IBMRS6K7248_system:system|IBMRS6K7248_s3video:s3video"
 set_instance_assignment -name AUTO_RESOURCE_SHARING OFF -to "ascal:ascal"
 set_instance_assignment -name MUX_RESTRUCTURE OFF -to "ascal:ascal"
-set_instance_assignment -name QII_AUTO_PACKED_REGISTERS "SPARSE AUTO" -to "ascal:ascal"
 set_instance_assignment -name PHYSICAL_SYNTHESIS_REGISTER_RETIMING OFF -to "ascal:ascal"
 set_instance_assignment -name AUTO_RESOURCE_SHARING OFF -to "osd:hdmi_osd"
 set_instance_assignment -name MUX_RESTRUCTURE OFF -to "osd:hdmi_osd"
-set_instance_assignment -name QII_AUTO_PACKED_REGISTERS "SPARSE AUTO" -to "osd:hdmi_osd"
 set_instance_assignment -name AUTO_RESOURCE_SHARING OFF -to "osd:vga_osd"
 set_instance_assignment -name MUX_RESTRUCTURE OFF -to "osd:vga_osd"
-set_instance_assignment -name QII_AUTO_PACKED_REGISTERS "SPARSE AUTO" -to "osd:vga_osd"
 
-# Per-hierarchy area trims ONLY on relaxed non-critical blocks; keep SPEED globally for
-# ppc604_core, l2cache, ascal/osd (148.5 MHz HDMI), scsitgt, and timing-sensitive 60 MHz blocks
-set_instance_assignment -name OPTIMIZATION_TECHNIQUE AREA -to "emu:emu|IBMRS6K7248_system:system|IBMRS6K7248_machine:machine|IBMRS6K7248_kbc:kbc"
-set_instance_assignment -name OPTIMIZATION_TECHNIQUE AREA -to "emu:emu|IBMRS6K7248_system:system|IBMRS6K7248_machine:machine|IBMRS6K7248_rtc:rtc"
-set_instance_assignment -name OPTIMIZATION_TECHNIQUE AREA -to "emu:emu|IBMRS6K7248_system:system|IBMRS6K7248_machine:machine|IBMRS6K7248_fdc:fdc"
-set_instance_assignment -name OPTIMIZATION_TECHNIQUE AREA -to "emu:emu|IBMRS6K7248_system:system|IBMRS6K7248_machine:machine|IBMRS6K7248_cs4232:cs4232"
-set_instance_assignment -name OPTIMIZATION_TECHNIQUE AREA -to "emu:emu|IBMRS6K7248_system:system|IBMRS6K7248_machine:machine|IBMRS6K7248_sb:sb"
-set_instance_assignment -name OPTIMIZATION_TECHNIQUE AREA -to "emu:emu|IBMRS6K7248_system:system|IBMRS6K7248_machine:machine|IBMRS6K7248_pic:pic"
-set_instance_assignment -name OPTIMIZATION_TECHNIQUE AREA -to "emu:emu|IBMRS6K7248_system:system|IBMRS6K7248_machine:machine|IBMRS6K7248_pit:pit"
-set_instance_assignment -name OPTIMIZATION_TECHNIQUE AREA -to "emu:emu|IBMRS6K7248_opl:opl"
-set_instance_assignment -name OPTIMIZATION_TECHNIQUE AREA -to "emu:emu|hps_io:hps_io"
-set_instance_assignment -name OPTIMIZATION_TECHNIQUE AREA -to "emu:emu|pll_cfg:pll_cfg"
-set_instance_assignment -name OPTIMIZATION_TECHNIQUE AREA -to "audio_out:audio_out"
-set_instance_assignment -name OPTIMIZATION_TECHNIQUE AREA -to "pll_hdmi_adj:pll_hdmi_adj"
-set_instance_assignment -name OPTIMIZATION_TECHNIQUE AREA -to "emu:emu|IBMRS6K7248_system:system|ppc604_core:gen_ppc604_v2.cpu|ppc604_spr_pmu_wb:u_spr_pmu_wb"
-set_instance_assignment -name OPTIMIZATION_TECHNIQUE AREA -to "emu:emu|IBMRS6K7248_system:system|ppc604_core:gen_ppc604_v2.cpu|ppc604_div_r4:u_div_r4"
-set_instance_assignment -name OPTIMIZATION_TECHNIQUE AREA -to "emu:emu|IBMRS6K7248_system:system|IBMRS6K7248_enetbox:enetbox"
-set_instance_assignment -name OPTIMIZATION_TECHNIQUE AREA -to "emu:emu|IBMRS6K7248_system:system|IBMRS6K7248_machine:machine|IBMRS6K7248_joy:joy"
-set_instance_assignment -name OPTIMIZATION_TECHNIQUE AREA -to "emu:emu|IBMRS6K7248_system:system|IBMRS6K7248_machine:machine|IBMRS6K7248_mpu401:mpu"
-set_instance_assignment -name OPTIMIZATION_TECHNIQUE AREA -to "emu:emu|IBMRS6K7248_system:system|IBMRS6K7248_machine:machine|IBMRS6K7248_uart:com1"
-set_instance_assignment -name OPTIMIZATION_TECHNIQUE AREA -to "emu:emu|IBMRS6K7248_system:system|IBMRS6K7248_machine:machine|IBMRS6K7248_uart:com2"
-set_instance_assignment -name OPTIMIZATION_TECHNIQUE AREA -to "emu:emu|IBMRS6K7248_system:system|IBMRS6K7248_machine:machine|IBMRS6K7248_s3:s3|IBMRS6K7248_s3ge:engine"
-set_instance_assignment -name OPTIMIZATION_TECHNIQUE AREA -to "emu:emu|IBMRS6K7248_system:system|IBMRS6K7248_scsitgt:scsi"
+# Entity-targeted area synthesis on 60 MHz bus peripherals and cold blocks; keep SPEED globally for
+# ppc604_core hot pipeline, l2cache, ddrarb, mpc105, sdram, s3video, and ascal/osd (148.5 MHz HDMI)
+set_global_assignment -name OPTIMIZATION_TECHNIQUE AREA -entity IBMRS6K7248_scsitgt
+set_global_assignment -name OPTIMIZATION_TECHNIQUE AREA -entity IBMRS6K7248_ncr810
+set_global_assignment -name OPTIMIZATION_TECHNIQUE AREA -entity IBMRS6K7248_pcnet
+set_global_assignment -name OPTIMIZATION_TECHNIQUE AREA -entity IBMRS6K7248_s3
+set_global_assignment -name OPTIMIZATION_TECHNIQUE AREA -entity IBMRS6K7248_s3ge
+set_global_assignment -name OPTIMIZATION_TECHNIQUE AREA -entity IBMRS6K7248_idehd
+set_global_assignment -name OPTIMIZATION_TECHNIQUE AREA -entity IBMRS6K7248_enetbox
+set_global_assignment -name OPTIMIZATION_TECHNIQUE AREA -entity IBMRS6K7248_dma
+set_global_assignment -name OPTIMIZATION_TECHNIQUE AREA -entity IBMRS6K7248_atapi
+set_global_assignment -name OPTIMIZATION_TECHNIQUE AREA -entity IBMRS6K7248_sio
+set_global_assignment -name OPTIMIZATION_TECHNIQUE AREA -entity IBMRS6K7248_firecoral
+set_global_assignment -name OPTIMIZATION_TECHNIQUE AREA -entity IBMRS6K7248_eeprom
+set_global_assignment -name OPTIMIZATION_TECHNIQUE AREA -entity IBMRS6K7248_nvsave
+set_global_assignment -name OPTIMIZATION_TECHNIQUE AREA -entity IBMRS6K7248_fdimg
+set_global_assignment -name OPTIMIZATION_TECHNIQUE AREA -entity IBMRS6K7248_kbc
+set_global_assignment -name OPTIMIZATION_TECHNIQUE AREA -entity IBMRS6K7248_fdc
+set_global_assignment -name OPTIMIZATION_TECHNIQUE AREA -entity IBMRS6K7248_cs4232
+set_global_assignment -name OPTIMIZATION_TECHNIQUE AREA -entity IBMRS6K7248_sb
+set_global_assignment -name OPTIMIZATION_TECHNIQUE AREA -entity IBMRS6K7248_rtc
+set_global_assignment -name OPTIMIZATION_TECHNIQUE AREA -entity IBMRS6K7248_pic
+set_global_assignment -name OPTIMIZATION_TECHNIQUE AREA -entity IBMRS6K7248_pit
+set_global_assignment -name OPTIMIZATION_TECHNIQUE AREA -entity IBMRS6K7248_mpu401
+set_global_assignment -name OPTIMIZATION_TECHNIQUE AREA -entity IBMRS6K7248_joy
+set_global_assignment -name OPTIMIZATION_TECHNIQUE AREA -entity IBMRS6K7248_uart
+set_global_assignment -name OPTIMIZATION_TECHNIQUE AREA -entity IBMRS6K7248_opl
+set_global_assignment -name OPTIMIZATION_TECHNIQUE AREA -entity jtopl2
+set_global_assignment -name OPTIMIZATION_TECHNIQUE AREA -entity jtopl
+set_global_assignment -name OPTIMIZATION_TECHNIQUE AREA -entity jtopl_op
+set_global_assignment -name OPTIMIZATION_TECHNIQUE AREA -entity jtopl_eg
+set_global_assignment -name OPTIMIZATION_TECHNIQUE AREA -entity jtopl_eg_comb
+set_global_assignment -name OPTIMIZATION_TECHNIQUE AREA -entity jtopl_eg_ctrl
+set_global_assignment -name OPTIMIZATION_TECHNIQUE AREA -entity jtopl_eg_pure
+set_global_assignment -name OPTIMIZATION_TECHNIQUE AREA -entity jtopl_eg_step
+set_global_assignment -name OPTIMIZATION_TECHNIQUE AREA -entity jtopl_eg_final
+set_global_assignment -name OPTIMIZATION_TECHNIQUE AREA -entity jtopl_eg_cnt
+set_global_assignment -name OPTIMIZATION_TECHNIQUE AREA -entity jtopl_pg
+set_global_assignment -name OPTIMIZATION_TECHNIQUE AREA -entity jtopl_pg_comb
+set_global_assignment -name OPTIMIZATION_TECHNIQUE AREA -entity jtopl_pg_inc
+set_global_assignment -name OPTIMIZATION_TECHNIQUE AREA -entity jtopl_pg_sum
+set_global_assignment -name OPTIMIZATION_TECHNIQUE AREA -entity jtopl_pg_rhy
+set_global_assignment -name OPTIMIZATION_TECHNIQUE AREA -entity jtopl_reg
+set_global_assignment -name OPTIMIZATION_TECHNIQUE AREA -entity jtopl_reg_ch
+set_global_assignment -name OPTIMIZATION_TECHNIQUE AREA -entity jtopl_mmr
+set_global_assignment -name OPTIMIZATION_TECHNIQUE AREA -entity jtopl_acc
+set_global_assignment -name OPTIMIZATION_TECHNIQUE AREA -entity jtopl_single_acc
+set_global_assignment -name OPTIMIZATION_TECHNIQUE AREA -entity jtopl_lfo
+set_global_assignment -name OPTIMIZATION_TECHNIQUE AREA -entity jtopl_pm
+set_global_assignment -name OPTIMIZATION_TECHNIQUE AREA -entity jtopl_noise
+set_global_assignment -name OPTIMIZATION_TECHNIQUE AREA -entity jtopl_timers
+set_global_assignment -name OPTIMIZATION_TECHNIQUE AREA -entity jtopl_timer
+set_global_assignment -name OPTIMIZATION_TECHNIQUE AREA -entity hps_io
+set_global_assignment -name OPTIMIZATION_TECHNIQUE AREA -entity video_calc
+set_global_assignment -name OPTIMIZATION_TECHNIQUE AREA -entity audio_out
+set_global_assignment -name OPTIMIZATION_TECHNIQUE AREA -entity aud_mix_top
+set_global_assignment -name OPTIMIZATION_TECHNIQUE AREA -entity IIR_filter
+set_global_assignment -name OPTIMIZATION_TECHNIQUE AREA -entity iir_filter_tap
+set_global_assignment -name OPTIMIZATION_TECHNIQUE AREA -entity DC_blocker
+set_global_assignment -name OPTIMIZATION_TECHNIQUE AREA -entity pll_cfg
+set_global_assignment -name OPTIMIZATION_TECHNIQUE AREA -entity altera_pll_reconfig_top
+set_global_assignment -name OPTIMIZATION_TECHNIQUE AREA -entity altera_pll_reconfig_core
+set_global_assignment -name OPTIMIZATION_TECHNIQUE AREA -entity ppc604_spr_pmu_wb
+set_global_assignment -name OPTIMIZATION_TECHNIQUE AREA -entity ppc604_div_r4
 
 
 # CD audio: the CD drive's player (PLAY AUDIO from CUE/BIN and CHD images; needs the ibmrs6k Main); comment out to leave it out
