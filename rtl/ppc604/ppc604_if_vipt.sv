@@ -326,7 +326,9 @@ module ppc604_if_vipt
 
 	// Local IF2 output register + 2-Entry Reset-Free Fetch Queue with 0-latency empty fall-through
 	logic        if2_out_valid_q;
+	(* dont_merge, maxfan = 16 *) logic [31:0] if2_out_insn_q;
 	if2_to_id_t  if2_out_pkt_q;
+	if2_to_id_t  if2_out_eff_w;
 
 	// 2-Entry Pure-FF Fetch Queue (discrete registers -> guaranteed 0 M10Ks & 0 MLABs!) + if2_out_pkt_q (3 total slots)
 	if2_to_id_t  fq_slot0_q, fq_slot1_q;
@@ -482,9 +484,13 @@ module ppc604_if_vipt
 	// 2-Entry Pure-FF Fetch Queue + if2_out_pkt_q (3 total slots; 0 M10Ks, 1.0-IPC pop-bypass)
 	wire [2:0] fq_inflight = {1'b0, fq_count} + {2'd0, s1_valid} + {2'd0, if2_valid} + {2'd0, if2_out_valid_q};
 	wire       fq_full     = (fq_inflight >= 3'd3) & ~(fq_valid & fq_ready);
+	always_comb begin
+		if2_out_eff_w      = if2_out_pkt_q;
+		if2_out_eff_w.insn = if2_out_insn_q;
+	end
 	assign fq_out_hold = if2_out_valid_q & (fq_count == 2'd2);
 	assign fq_valid    = (fq_count != 2'd0) | if2_out_valid_q;
-	assign fq_pkt      = (fq_count == 2'd0) ? if2_out_pkt_q :
+	assign fq_pkt      = (fq_count == 2'd0) ? if2_out_eff_w :
 	                     (~fq_head)         ? fq_slot0_q    : fq_slot1_q;
 	assign fq_mem_push = if2_out_valid_q & (fq_count != 2'd2) & ((fq_count != 2'd0) | ~fq_ready);
 	assign fq_mem_pop  = (fq_count != 2'd0) & fq_ready;
@@ -904,7 +910,8 @@ module ppc604_if_vipt
 		// Reset-free IF2 output payload (holds only when 2-entry FQ is full, 0 dependency on fq_ready)
 		if (~fq_out_hold) begin
 			if2_out_pkt_q.pc         <= if2_pc;
-			if2_out_pkt_q.insn       <= is_isi_out ? 32'd0 : ((ic_state == IC_ANS) ? ans_word_q : ic_hit_word);
+			if2_out_insn_q           <= is_isi_out ? 32'd0 : ((ic_state == IC_ANS) ? ans_word_q : ic_hit_word);
+			if2_out_pkt_q.insn       <= 32'd0;
 			if2_out_pkt_q.isi_fault  <= is_isi_out;
 			if2_out_pkt_q.srr1_info  <= is_isi_out ? (s2_itlb.srr1_dsisr & 32'hF800_0000) : 32'd0;
 			if2_out_pkt_q.iabr_match <= if2_iabr_match;
@@ -1241,12 +1248,12 @@ module ppc604_if_vipt
 		// 2-Entry Pure-FF Fetch Queue push / pop / flush:
 		// Gate 330 payload FFs ONLY on local (fq_count != 2'd2) & (~fq_tail / fq_tail) to sever fq_ready fanout!
 		if ((fq_count != 2'd2) & ~fq_tail) begin
-			fq_slot0_q           <= if2_out_pkt_q;
-			fq_slot0_q.srr1_info <= if2_out_pkt_q.srr1_info & 32'hF800_0000;
+			fq_slot0_q           <= if2_out_eff_w;
+			fq_slot0_q.srr1_info <= if2_out_eff_w.srr1_info & 32'hF800_0000;
 		end
 		if ((fq_count != 2'd2) & fq_tail) begin
-			fq_slot1_q           <= if2_out_pkt_q;
-			fq_slot1_q.srr1_info <= if2_out_pkt_q.srr1_info & 32'hF800_0000;
+			fq_slot1_q           <= if2_out_eff_w;
+			fq_slot1_q.srr1_info <= if2_out_eff_w.srr1_info & 32'hF800_0000;
 		end
 		if (fq_mem_push & ~redir_valid) begin
 			fq_tail <= ~fq_tail;

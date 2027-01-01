@@ -47,6 +47,8 @@ module ppc604_dcache_vipt #(
 	input  wire  [1:0]  ex_rdw_set2,      // Pure-FF ex_ea_q[6:5] for carry-free ex_rdw_haz_c
 	input  wire         ex_rdw_force,     // Pure-FF ex_use_ea_add_q (conservatively suppresses BG drain on load-dep EA)
 	output logic        ex_ready,
+	output logic        ex_ready_noblk,   // Pure-FF/snoop/flush ex_ready base (0 d2_resp_valid dependency!)
+	output logic        ex_d2_idle,       // Pure-FF ~d2_valid_q for 1-LUT Shannon-cofactored core admission
 	input  wire  [31:0] ex_ea,            // Unmunged effective address from EX AGU
 	input  wire  [31:0] ex_insn,          // Raw instruction word for MPC604 0x0600 DSISR encoding
 	input  wire         ex_we,            // Store / stwcx. / dcbz / dcbi
@@ -383,6 +385,8 @@ module ppc604_dcache_vipt #(
 	logic [SB_SLOTS-1:0]   d2_sb_pa_hit_q;
 	(* dont_merge, maxfan = 8 *) logic [7:0] d2_sb_any_byte_q;
 	(* dont_merge, maxfan = 4 *) logic d2_sb_sel_slot_q [0:7];
+	(* dont_merge *) logic [3:0] d2_sb_m_any_q;
+	(* dont_merge *) logic [3:0] d2_sb_m_slot_q;
 	logic                  d2_resv_match_q;
 	logic                  d2_is_stwcx_q;
 	logic                  d2_is_lwarx_q;
@@ -910,6 +914,7 @@ module ppc604_dcache_vipt #(
 	// D2 Stage: Pre-Muxed Hit DW, Registered 4-Entry SB Slot Mux & Byte Crossbar
 	// =========================================================================
 	logic [7:0]            d2_sb_any_byte;
+	logic [63:0] d2_cache_dw;
 	logic [63:0] d2_sb_mux_dw;
 	logic [63:0] d2_merged_dw;
 	logic                  d2_eff_hit;
@@ -938,10 +943,9 @@ module ppc604_dcache_vipt #(
 		// Registered d2_sb_sel_slot_q / d2_sb_any_byte_q -> 1-LUT6 4:1 data mux (L1) -> 1-LUT6 merge (L2)!
 		d2_sb_any_byte = d2_sb_any_byte_q;
 		for (int b = 0; b < 8; b++) begin
+			d2_cache_dw[8*b +: 8]  = d2_resolved_b_q[b] ? d2_resolved_dw_q[8*b +: 8] : d2_hit_way_dw_q[8*b +: 8];
 			d2_sb_mux_dw[8*b +: 8] = sb_data_q[d2_sb_sel_slot_q[b]][8*b +: 8];
-			d2_merged_dw[8*b +: 8] = d2_sb_any_byte_q[b]
-			                         ? d2_sb_mux_dw[8*b +: 8]
-			                         : (d2_resolved_b_q[b] ? d2_resolved_dw_q[8*b +: 8] : d2_hit_way_dw_q[8*b +: 8]);
+			d2_merged_dw[8*b +: 8] = d2_sb_any_byte_q[b] ? d2_sb_mux_dw[8*b +: 8] : d2_cache_dw[8*b +: 8];
 		end
 	end
 
@@ -954,8 +958,15 @@ module ppc604_dcache_vipt #(
 	logic [4:0]            d2_mrg_lfs_p;
 
 	always_comb begin
-		for (int k = 0; k < 4; k++)
-			d2_m_byte[k] = d2_merged_dw[8*d2_bsel_idx_q[k] +: 8];
+		for (int k = 0; k < 4; k++) begin
+			automatic logic [2:0] bi;
+			automatic logic [7:0] cache_b, sb0_b, sb1_b;
+			bi          = d2_bsel_idx_q[k];
+			cache_b     = d2_cache_dw[8*bi +: 8];
+			sb0_b       = sb_data_q[0][8*bi +: 8];
+			sb1_b       = sb_data_q[1][8*bi +: 8];
+			d2_m_byte[k] = d2_sb_m_any_q[k] ? (d2_sb_m_slot_q[k] ? sb1_b : sb0_b) : cache_b;
+		end
 		for (int k = 0; k < 2; k++) begin
 			d2_rdata_comb[8*k +: 8] = d2_use_m_q[k]
 			                          ? d2_m_byte[k]
@@ -1218,9 +1229,11 @@ module ppc604_dcache_vipt #(
 		state[B_IDLE] & (saved_cnt_q == 2'd0) &
 		~(d1b_valid_q & d1b_stale_q) &
 		~(d1a_valid_q & d1a_stale_q) & ~ex_urg_nosnp_c;
-	wire d2_noblk_h1_c = ~d2_valid_q | (wb_ready & (d2_fast_imm_q | (~d2_non_spec_blk & d2_body_h1)));
-	wire d2_noblk_h0_c = ~d2_valid_q | (wb_ready & (d2_fast_imm_q | (~d2_non_spec_blk & d2_body_h0)));
-	assign ex_ready    = ex_local_ok_c & (d2_eff_hit_fast ? d2_noblk_h1_c : d2_noblk_h0_c) & ~snoop_req & ~wb_flush;
+	wire d2_noblk_h1_c    = ~d2_valid_q | (wb_ready & (d2_fast_imm_q | (~d2_non_spec_blk & d2_body_h1)));
+	wire d2_noblk_h0_c    = ~d2_valid_q | (wb_ready & (d2_fast_imm_q | (~d2_non_spec_blk & d2_body_h0)));
+	assign ex_ready_noblk = ex_local_ok_c & ~snoop_req & ~wb_flush;
+	assign ex_d2_idle     = ~d2_valid_q;
+	assign ex_ready       = ex_ready_noblk & (d2_eff_hit_fast ? d2_noblk_h1_c : d2_noblk_h0_c);
 
 	wire ex_launch = ex_valid & ex_ready;
 
@@ -1614,6 +1627,8 @@ module ppc604_dcache_vipt #(
 	logic [7:0][SB_SLOTS-1:0] d1b_sb_byte_hit_nxt;
 	logic [7:0]            d1b_sb_any_byte_nxt;
 	logic                  d1b_sb_sel_slot_nxt [0:7];
+	logic [3:0]            d1b_sb_m_any_nxt;
+	logic [3:0]            d1b_sb_m_slot_nxt;
 
 	always_comb begin
 		for (int i = 0; i < SB_SLOTS; i++) begin
@@ -1635,6 +1650,21 @@ module ppc604_dcache_vipt #(
 		for (int b = 0; b < 8; b++) begin
 			d1b_sb_any_byte_nxt[b] = |d1b_sb_byte_hit_nxt[b];
 			d1b_sb_sel_slot_nxt[b] = enc_newest_slot(sb_head, d1b_sb_byte_hit_nxt[b]);
+		end
+		for (int k = 0; k < 4; k++) begin
+			automatic logic [2:0] bi;
+			automatic logic       d2_be_k, p0_be_k;
+			automatic logic [1:0] hit_k;
+			bi      = d1b_bsel_idx_q[k];
+			d2_be_k = cam_eq_d2_hi_c & cam_eq_d2_lo_c & d2_st_dw_be_q[bi];
+			p0_be_k = cam_eq_p0_hi_c & cam_eq_p0_lo_c & p0_st_be_q[bi];
+			for (int i = 0; i < SB_SLOTS; i++) begin
+				hit_k[i] = cam_ld_p0_w[i]
+				           ? p0_be_k
+				           : (cam_ld_d2_w[i] ? d2_be_k : (cam_base_pa_c[i] & sb_be_q[i][bi]));
+			end
+			d1b_sb_m_any_nxt[k]  = |hit_k;
+			d1b_sb_m_slot_nxt[k] = enc_newest_slot(sb_head, hit_k);
 		end
 	end
 
@@ -1850,6 +1880,15 @@ module ppc604_dcache_vipt #(
 
 			if (d1b_step_to_d2)
 				d2_sb_sel_slot_q[b] <= d1b_sb_sel_slot_nxt[b];
+		end
+		for (int k = 0; k < 4; k++) begin
+			if (do_pop_fsm_c & (d2_sb_m_slot_q[k] == sb_head))
+				d2_sb_m_any_q[k] <= 1'b0;
+			else if (d1b_step_to_d2)
+				d2_sb_m_any_q[k] <= d1b_sb_m_any_nxt[k];
+
+			if (d1b_step_to_d2)
+				d2_sb_m_slot_q[k] <= d1b_sb_m_slot_nxt[k];
 		end
 
 		// Reset-free 2-entry Coalescing Store Buffer data (single 6-input LUT6/bit!), address, BE, and pinning metadata
@@ -2620,7 +2659,7 @@ module ppc604_dcache_vipt #(
 						end else if (d1b_do_relaunch | d1a_do_relaunch | d1_restore_saved) begin
 							state <= S_D1_RELAUNCH;
 						end else if (pf_pend_q & ~d2_valid_q & ~d1b_valid_q & ~d1a_valid_q &
-						             (saved_cnt_q == 2'd0) & ~ex_valid & ~sb_has_comm_q) begin
+						             (saved_cnt_q == 2'd0) & ~ex_is_mem_ff & ~sb_has_comm_q) begin
 							fsm_snoop_set2_q <= mode_604e;
 							pf_pend_q        <= 1'b0;
 							state            <= S_PF_LOOK;
@@ -3267,6 +3306,10 @@ module ppc604_dcache_vipt #(
 						$fatal(1, "d2_sb_any_byte_q mismatch on byte %0d", b);
 					if (d2_sb_any_byte_q[b] && (d2_sb_sel_slot_q[b] != exp_sel))
 						$fatal(1, "d2_sb_sel_slot_q mismatch on byte %0d: got=%0d exp=%0d", b, d2_sb_sel_slot_q[b], exp_sel);
+				end
+				for (int k = 0; k < 4; k++) begin
+					if (d2_op_q.rd && (d2_m_byte[k] != d2_merged_dw[8*d2_bsel_idx_q[k] +: 8]))
+						$fatal(1, "d2_m_byte[%0d] mismatch: got=%02x exp=%02x", k, d2_m_byte[k], d2_merged_dw[8*d2_bsel_idx_q[k] +: 8]);
 				end
 			end
 			if ((d2_is_stwcx_q != (d2_op_q.resv == RESV_STORE)) ||

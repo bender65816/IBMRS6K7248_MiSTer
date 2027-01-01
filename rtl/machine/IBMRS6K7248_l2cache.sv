@@ -693,6 +693,8 @@ always_ff @(posedge clk) begin
 		end
 
 		S_IDLE: if (!tag_busy_w) begin
+			dec_bhit_q <= s0_bhit;
+			dec_rom_q  <= !snp_l2_ready && (c_addr[31:20] == 12'hFFF) && !(rom_512k && c_addr[19]);
 			if (snp_l2_ready) begin
 				r_is_snoop   <= 1'b1;
 				r_we         <= snp_we;
@@ -700,8 +702,6 @@ always_ff @(posedge clk) begin
 				r_dcbz       <= 1'b0;
 				r_addr       <= {snp_phys_line, 3'b000};
 				data_raddr_q <= {snp_phys_line[SETS_LOG2 + 4 : 5], 1'b0};
-				dec_bhit_q   <= s0_bhit;
-				dec_rom_q    <= 1'b0;
 				state        <= S_DEC;
 			end else if (can_take_fl) begin
 				pf_valid   <= 1'b0;
@@ -718,7 +718,6 @@ always_ff @(posedge clk) begin
 				dma_be_q      <= dma_le ? rev8(dma_be) : dma_be;
 				dma_wdata_q   <= dma_le ? rev64(dma_wdata) : dma_wdata;
 				r_addr        <= {1'b0, dma_addr[30:3], 1'b0};
-				dec_bhit_q    <= s0_bhit;
 				dec_win_ok_q  <= DMA_PCI_WINDOW ? dma_addr[31] : (dma_addr[31:30] == 2'b00);
 				if (dma_nosnoop) begin
 					dma_mb_q   <= dma_addr[27:20];
@@ -739,8 +738,6 @@ always_ff @(posedge clk) begin
 				if (c_we && c_line && !c_dcbz) begin
 					cdc_wdata <= c_wdata;
 				end
-				dec_bhit_q <= s0_bhit;
-				dec_rom_q  <= (c_addr[31:20] == 12'hFFF) && !(rom_512k && c_addr[19]);
 				state      <= S_DEC;
 			end else if (can_take_pf) begin
 				pf_pend <= 1'b0;
