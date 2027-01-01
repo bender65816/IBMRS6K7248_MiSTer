@@ -192,8 +192,10 @@ module ppc604_is_gpr_byp
 	input  logic        d1b_ld_hit,
 	input  logic        d2_hit,
 	input  logic        d2_ld_hit,
-	input  logic        wb0_hit,
-	input  logic        wb1_hit,
+	input  logic        wb0_v_in,
+	input  logic        wb0_eq_in,
+	input  logic        wb1_v_in,
+	input  logic        wb1_eq_in,
 	input  logic        d1_use_alu,
 	input  logic        d1b_use_aux_in,
 	input  logic        d1b_eq_in,
@@ -211,10 +213,14 @@ module ppc604_is_gpr_byp
 	input  logic [31:0] rf_val,
 	output logic [31:0] out
 );
-	(* keep *) wire        sel_lo_1 = ex_hit | d1_hit | d1b_hit | d1b_ld_hit;
-	(* keep *) wire        sel_lo_0 = ex_hit | d1_hit | (~(d1b_hit | d1b_ld_hit) & (d2_hit | d2_ld_hit));
-	(* keep *) wire        sel_hi_1 = ex_hit | d1_hit | d1b_hit | d1b_ld_hit;
-	(* keep *) wire        sel_hi_0 = ex_hit | d1_hit | (~(d1b_hit | d1b_ld_hit) & (d2_hit | d2_ld_hit));
+	(* keep *) wire        sel_lo_1   = ex_hit | d1_hit | d1b_hit | d1b_ld_hit;
+	(* keep *) wire        sel_lo_0   = ex_hit | d1_hit | (~(d1b_hit | d1b_ld_hit) & (d2_hit | d2_ld_hit));
+	(* keep *) wire        sel_hi_1   = ex_hit | d1_hit | d1b_hit | d1b_ld_hit;
+	(* keep *) wire        sel_hi_0   = ex_hit | d1_hit | (~(d1b_hit | d1b_ld_hit) & (d2_hit | d2_ld_hit));
+	(* keep *) wire        wb0_hit_lo = wb0_v_in & wb0_eq_in;
+	(* keep *) wire        wb0_hit_hi = wb0_v_in & wb0_eq_in;
+	(* keep *) wire        wb1_hit_lo = wb1_v_in & wb1_eq_in;
+	(* keep *) wire        wb1_hit_hi = wb1_v_in & wb1_eq_in;
 	(* keep *) wire [31:0] v_top;
 	(* keep *) wire [31:0] v_d1b;
 	(* keep *) wire [31:0] v_d2;
@@ -224,12 +230,14 @@ module ppc604_is_gpr_byp
 	genvar gi;
 	generate
 		for (gi = 0; gi < 32; gi++) begin : g_byp
-			wire s1 = (gi >= 16) ? sel_hi_1 : sel_lo_1;
-			wire s0 = (gi >= 16) ? sel_hi_0 : sel_lo_0;
+			wire s1  = (gi >= 16) ? sel_hi_1   : sel_lo_1;
+			wire s0  = (gi >= 16) ? sel_hi_0   : sel_lo_0;
+			wire wb0 = (gi >= 16) ? wb0_hit_hi : wb0_hit_lo;
+			wire wb1 = (gi >= 16) ? wb1_hit_hi : wb1_hit_lo;
 			assign v_top[gi] = ex_hit ? ex_val[gi] : (d1_use_alu ? d1_alu[gi] : d1_rd[gi]);
 			assign v_d1b[gi] = (d1b_use_aux_in & d1b_eq_in) ? d1b_aux[gi] : d1b_rd[gi];
 			assign v_d2[gi]  = (d2_use_aux_in  & d2_eq_in)  ? d2_aux[gi]  : d2_rd[gi];
-			assign v_wb[gi]  = (wb0_hit | wb1_hit)          ? (wb0_hit ? wb_rd[gi] : wb_aux[gi]) : rf_val[gi];
+			assign v_wb[gi]  = (wb0 | wb1)                  ? (wb0 ? wb_rd[gi] : wb_aux[gi]) : rf_val[gi];
 			assign out_w[gi] = s1 ? (s0 ? v_top[gi] : v_d1b[gi])
 			                      : (s0 ? v_d2[gi]  : v_wb[gi]);
 		end
@@ -995,6 +1003,7 @@ logic        wb_spr_bat_we, wb_spr_sr_we, wb_spr_tlbie_pulse;
 logic [3:0]  wb_spr_bat_widx, wb_spr_sr_widx;
 logic [31:0] wb_spr_bat_wdata, wb_spr_sr_wdata, wb_spr_tlbie_ea;
 logic        wb_spr_ic_inval, wb_spr_dc_inval;
+(* dont_merge *) logic hid0_dcfi_dc_q;
 logic        wb_mode_604e;
 logic [31:0] wb_pvr, wb_msr, wb_cr, wb_xer, wb_lr, wb_ctr, wb_fpscr;
 logic [31:0] wb_srr0, wb_srr1, wb_dar, wb_dsisr, wb_sdr1;
@@ -1130,7 +1139,7 @@ wire fp_trap_on     = msr_fan_q[MSR_FE0] | msr_fan_q[MSR_FE1];
 // All sideband pulses from u_spr_pmu_wb are registered FFs; sideband_pause_q
 // holds IF1 for 2 extra cycles so mmu_bat_q/mmu_sr_q -> u_mmu.ibat_q/dbat_q settle.
 wire sideband_pulse_now   = wb_spr_bat_we | wb_spr_sr_we | wb_spr_tlbie_pulse |
-                            wb_spr_ic_inval | wb_spr_dc_inval;
+                            wb_spr_ic_inval | wb_spr_dc_inval | hid0_dcfi_dc_q;
 wire internal_fetch_pause = fetch_pause | sideband_pulse_now | (|sideband_pause_q) |
                             ~mmu_ready | ~dc_ready | wb_spr_checkstop;
 
@@ -1209,11 +1218,20 @@ wire ic_mem_req_eff = ic_mem_req & ~ic_snp_wait &
 wire mem_grant_d = mem_active_q ?  mem_owner_q : dc_mem_req;
 wire mem_grant_i = mem_active_q ? ~mem_owner_q : (~dc_mem_req & ic_mem_req_eff);
 
+(* keep *) wire [31:20] mem_addr_hi_k;
+genvar gi_ma;
+generate
+	for (gi_ma = 20; gi_ma < 32; gi_ma++) begin : g_mem_addr_hi
+		assign mem_addr_hi_k[gi_ma] = (mem_active_q ? mem_owner_q : dc_mem_req)
+		                              ? dc_mem_addr[gi_ma] : ic_mem_addr[gi_ma];
+	end
+endgenerate
+
 assign mem_req    = mem_grant_d ? dc_mem_req   : (mem_grant_i ? ic_mem_req_eff : 1'b0);
 assign mem_we     = mem_grant_d & dc_mem_we;
 assign mem_line   = mem_grant_d ? dc_mem_line  : (mem_grant_i ? ic_mem_line    : 1'b0);
 assign mem_dcbz   = mem_grant_d & dc_mem_dcbz;
-assign mem_addr   = mem_grant_d ? dc_mem_addr  : ic_mem_addr;
+assign mem_addr   = {mem_addr_hi_k, mem_grant_d ? dc_mem_addr[19:2] : ic_mem_addr[19:2]};
 assign mem_be     = mem_grant_d ? dc_mem_be    : ic_mem_be;
 // L1I never writes (mem_we==0 on I-grants), so drive mem_wdata directly (removes 256 loads off mem_grant_d!)
 assign mem_wdata  = dc_mem_wdata;
@@ -1500,8 +1518,10 @@ ppc604_is_gpr_byp u_gpr_byp_a (
 	.d1b_ld_hit     (d1b_ld_hit_a),
 	.d2_hit         (d2_hit_a),
 	.d2_ld_hit      (d2_ld_hit_a),
-	.wb0_hit        (wb0_hit_a),
-	.wb1_hit        (wb1_hit_a),
+	.wb0_v_in       (wb_fwd0_is_q),
+	.wb0_eq_in      (is_wb0_eq_a_q),
+	.wb1_v_in       (wb_fwd1_is_q),
+	.wb1_eq_in      (is_wb1_eq_a_q),
 	.d1_use_alu     (d1_use_alu_res_q),
 	.d1b_use_aux_in (d1b_aux_fwd_is_q),
 	.d1b_eq_in      (is_d1b_eq_a_q),
@@ -1527,8 +1547,10 @@ ppc604_is_gpr_byp u_gpr_byp_b (
 	.d1b_ld_hit     (d1b_ld_hit_b),
 	.d2_hit         (d2_hit_b),
 	.d2_ld_hit      (d2_ld_hit_b),
-	.wb0_hit        (wb0_hit_b),
-	.wb1_hit        (wb1_hit_b),
+	.wb0_v_in       (wb_fwd0_is_q),
+	.wb0_eq_in      (is_wb0_eq_b_q),
+	.wb1_v_in       (wb_fwd1_is_q),
+	.wb1_eq_in      (is_wb1_eq_b_q),
 	.d1_use_alu     (d1_use_alu_res_q),
 	.d1b_use_aux_in (d1b_aux_fwd_is_q),
 	.d1b_eq_in      (is_d1b_eq_b_q),
@@ -1672,35 +1694,48 @@ ppc604_ea_agu_unit u_ea_agu (
 	.ea_out  (is_ea_ff_in_w)
 );
 
-// Fast logical & sign-extend + single fused zero-detect tree for CMP (a^b) and LOG (cuts 3 LUTs & ~45 ALMs off ex_fast_cr_val_q[2]!)
-wire [31:0] is_log_b     = is_dec.ic.log_inv_b ? ~is_op_b : is_op_b;
-wire [31:0] is_log_raw   = (is_dec.ic.log_op == LOG_OR)  ? (is_op_a | is_log_b) :
-                           (is_dec.ic.log_op == LOG_XOR) ? (is_op_a ^ is_log_b) :
-                                                           (is_op_a & is_log_b);
-wire [31:0] is_log_res   = is_dec.ic.log_inv_out ? ~is_log_raw : is_log_raw;
-wire [31:0] is_z_vec     = is_fast_cmp_d ? (is_op_a ^ is_op_b) : is_log_res;
-wire        is_fast_z_w  = ~(|is_z_vec);
+// Fast logical & sign-extend + 1-LUT6 truth-table is_z_vec + 2-LUT6 zero-detect tree (cuts 3 serial LUTs off ex_fast_cr_val_q!)
+wire [31:0]            is_log_b   = is_dec.ic.log_inv_b ? ~is_op_b : is_op_b;
+wire [31:0]            is_log_raw = (is_dec.ic.log_op == LOG_OR)  ? (is_op_a | is_log_b) :
+                                    (is_dec.ic.log_op == LOG_XOR) ? (is_op_a ^ is_log_b) :
+                                                                    (is_op_a & is_log_b);
+(* keep *) wire [31:0] is_log_res = is_dec.ic.log_inv_out ? ~is_log_raw : is_log_raw;
+wire [3:0]             is_log_b_tt  = is_dec.ic.log_inv_b ? 4'b0101 : 4'b1010;
+wire [3:0]             is_log_raw_tt = (is_dec.ic.log_op == LOG_OR)  ? (4'b1100 | is_log_b_tt) :
+                                       (is_dec.ic.log_op == LOG_XOR) ? (4'b1100 ^ is_log_b_tt) :
+                                                                       (4'b1100 & is_log_b_tt);
+(* keep *) wire [3:0]  is_z_tt    = is_fast_cmp_d ? 4'b0110 :
+                                    (is_dec.ic.log_inv_out ? ~is_log_raw_tt : is_log_raw_tt);
+(* keep *) wire [31:0] is_z_vec;
+genvar gi_zv;
+generate
+	for (gi_zv = 0; gi_zv < 32; gi_zv++) begin : g_is_z_vec
+		assign is_z_vec[gi_zv] = is_op_a[gi_zv]
+		                         ? (is_op_b[gi_zv] ? is_z_tt[3] : is_z_tt[2])
+		                         : (is_op_b[gi_zv] ? is_z_tt[1] : is_z_tt[0]);
+	end
+endgenerate
+(* keep *) wire [5:0]  is_z_grp = {
+	|is_z_vec[31:30],
+	|is_z_vec[29:24],
+	|is_z_vec[23:18],
+	|is_z_vec[17:12],
+	|is_z_vec[11:6],
+	|is_z_vec[5:0]
+};
+(* keep *) wire        is_fast_z_w = ~(|is_z_grp);
 
 wire [31:0] is_exts_res  = is_dec.ic.ext_byte ? {{24{is_op_a[7]}},  is_op_a[7:0]} :
                                                 {{16{is_op_a[15]}}, is_op_a[15:0]};
 
-// Fast-IS 0-bubble immediate rlwinm (coarse 0/8/16/24 -> 0/2/4/6 -> 1-LUT4 0/1 & mask!)
-wire [4:0]  is_sh5 = is_pkt.insn[15:11];
-logic [31:0] is_rl_s1, is_rl_s2;
-always_comb begin
-	case (is_sh5[4:3])
-		2'd1:    is_rl_s1 = {is_op_a[23:0], is_op_a[31:24]};
-		2'd2:    is_rl_s1 = {is_op_a[15:0], is_op_a[31:16]};
-		2'd3:    is_rl_s1 = {is_op_a[7:0],  is_op_a[31:8]};
-		default: is_rl_s1 = is_op_a;
-	endcase
-	case (is_sh5[2:1])
-		2'd1:    is_rl_s2 = {is_rl_s1[29:0], is_rl_s1[31:30]};
-		2'd2:    is_rl_s2 = {is_rl_s1[27:0], is_rl_s1[31:28]};
-		2'd3:    is_rl_s2 = {is_rl_s1[25:0], is_rl_s1[31:26]};
-		default: is_rl_s2 = is_rl_s1;
-	endcase
-end
+// Fast-IS 0-bubble immediate rlwinm (3 explicit (* keep *) LUT stages: 0/8/16/24 -> 0/2/4/6 -> 0/1 & mask!)
+wire [4:0]             is_sh5   = is_pkt.insn[15:11];
+(* keep *) wire [31:0] is_rl_s1 = is_sh5[4]
+                                  ? (is_sh5[3] ? {is_op_a[7:0],   is_op_a[31:8]}   : {is_op_a[15:0],  is_op_a[31:16]})
+                                  : (is_sh5[3] ? {is_op_a[23:0],  is_op_a[31:24]}  : is_op_a);
+(* keep *) wire [31:0] is_rl_s2 = is_sh5[2]
+                                  ? (is_sh5[1] ? {is_rl_s1[25:0], is_rl_s1[31:26]} : {is_rl_s1[27:0], is_rl_s1[31:28]})
+                                  : (is_sh5[1] ? {is_rl_s1[29:0], is_rl_s1[31:30]} : is_rl_s1);
 (* keep *) wire [31:0] is_rl_s3 = (is_sh5[0] ? {is_rl_s2[30:0], is_rl_s2[31]} : is_rl_s2) & is_fop_c_q[63:32];
 
 // Registered D1A -> EX (1-bubble 32-bit integer L1D hit!) + D2 -> EX (int miss + 64-bit lfd) load forwarding
@@ -2541,6 +2576,29 @@ wire            d2_ld_fwd_nxt   = ~flush_pipe_q & (d2_slot_ready  ? d1b_ld_fwd_v
 wire            d1b_aux_fwd_nxt = ~flush_pipe_q & (d1b_slot_ready ? (d1_fwd_v & d1_q.upd_we)  : d1b_aux_fwd_is_q);
 wire            d2_aux_fwd_nxt  = ~flush_pipe_q & (d2_slot_ready  ? d1b_aux_fwd_is_q          : d2_aux_fwd_is_q);
 
+wire            ex_f_clr_r0_w    = ~ex_v | ex_leave_r0_w;
+wire            ex_f_clr_r1_w    = ~ex_v | ex_leave_r1_w;
+wire            ex_f_load_r0_w   = ex_f_clr_r0_w & is_ready_go & ex_rdy_r0_w;
+wire            ex_f_load_r1_w   = ex_f_clr_r1_w & is_ready_go & ex_rdy_r1_w;
+(* keep *) wire ex_fast_gpr_r0_w = ~flush_pipe_q & ~d1_early_redir & ((ex_f_load_r0_w & is_fast_gpr_v) | (~ex_f_clr_r0_w & ex_fast_gpr_v_q));
+(* keep *) wire ex_fast_gpr_r1_w = ~flush_pipe_q & ~d1_early_redir & ((ex_f_load_r1_w & is_fast_gpr_v) | (~ex_f_clr_r1_w & ex_fast_gpr_v_q));
+(* keep *) wire ex_fast_cr_r0_w  = ~flush_pipe_q & ~d1_early_redir & ((ex_f_load_r0_w & is_fast_cr_v)  | (~ex_f_clr_r0_w & ex_fast_cr_v_q));
+(* keep *) wire ex_fast_cr_r1_w  = ~flush_pipe_q & ~d1_early_redir & ((ex_f_load_r1_w & is_fast_cr_v)  | (~ex_f_clr_r1_w & ex_fast_cr_v_q));
+(* keep *) wire ex_fast_ca_r0_w  = ~flush_pipe_q & ~d1_early_redir & ((ex_f_load_r0_w & is_fast_ca_v)  | (~ex_f_clr_r0_w & ex_fast_ca_v_q));
+(* keep *) wire ex_fast_ca_r1_w  = ~flush_pipe_q & ~d1_early_redir & ((ex_f_load_r1_w & is_fast_ca_v)  | (~ex_f_clr_r1_w & ex_fast_ca_v_q));
+(* keep *) wire ex_fast_ov_r0_w  = ~flush_pipe_q & ~d1_early_redir & ((ex_f_load_r0_w & is_fast_ov_v)  | (~ex_f_clr_r0_w & ex_fast_ov_v_q));
+(* keep *) wire ex_fast_ov_r1_w  = ~flush_pipe_q & ~d1_early_redir & ((ex_f_load_r1_w & is_fast_ov_v)  | (~ex_f_clr_r1_w & ex_fast_ov_v_q));
+(* keep *) wire ex_fast_lr_r0_w  = ~flush_pipe_q & ~d1_early_redir & ((ex_f_load_r0_w & is_fast_lr_v)  | (~ex_f_clr_r0_w & ex_fast_lr_v_q));
+(* keep *) wire ex_fast_lr_r1_w  = ~flush_pipe_q & ~d1_early_redir & ((ex_f_load_r1_w & is_fast_lr_v)  | (~ex_f_clr_r1_w & ex_fast_lr_v_q));
+(* keep *) wire ex_fast_ctr_r0_w = ~flush_pipe_q & ~d1_early_redir & ((ex_f_load_r0_w & is_fast_ctr_v) | (~ex_f_clr_r0_w & ex_fast_ctr_v_q));
+(* keep *) wire ex_fast_ctr_r1_w = ~flush_pipe_q & ~d1_early_redir & ((ex_f_load_r1_w & is_fast_ctr_v) | (~ex_f_clr_r1_w & ex_fast_ctr_v_q));
+wire            ex_fast_gpr_nxt  = dc_d2_resp_valid ? ex_fast_gpr_r1_w : ex_fast_gpr_r0_w;
+wire            ex_fast_cr_nxt   = dc_d2_resp_valid ? ex_fast_cr_r1_w  : ex_fast_cr_r0_w;
+wire            ex_fast_ca_nxt   = dc_d2_resp_valid ? ex_fast_ca_r1_w  : ex_fast_ca_r0_w;
+wire            ex_fast_ov_nxt   = dc_d2_resp_valid ? ex_fast_ov_r1_w  : ex_fast_ov_r0_w;
+wire            ex_fast_lr_nxt   = dc_d2_resp_valid ? ex_fast_lr_r1_w  : ex_fast_lr_r0_w;
+wire            ex_fast_ctr_nxt  = dc_d2_resp_valid ? ex_fast_ctr_r1_w : ex_fast_ctr_r0_w;
+
 always_ff @(posedge clk) begin
 	if (reset) begin
 		ex_v             <= 1'b0;
@@ -2556,6 +2614,12 @@ always_ff @(posedge clk) begin
 		d2_ld_fwd_is_q   <= 1'b0;
 		d1b_aux_fwd_is_q <= 1'b0;
 		d2_aux_fwd_is_q  <= 1'b0;
+		ex_fast_gpr_v_q  <= 1'b0;
+		ex_fast_cr_v_q   <= 1'b0;
+		ex_fast_ca_v_q   <= 1'b0;
+		ex_fast_ov_v_q   <= 1'b0;
+		ex_fast_lr_v_q   <= 1'b0;
+		ex_fast_ctr_v_q  <= 1'b0;
 	end else begin
 		ex_v             <= ex_v_nxt;
 		d1_fwd_v         <= d1_fwd_nxt;
@@ -2570,6 +2634,12 @@ always_ff @(posedge clk) begin
 		d2_ld_fwd_is_q   <= d2_ld_fwd_nxt;
 		d1b_aux_fwd_is_q <= d1b_aux_fwd_nxt;
 		d2_aux_fwd_is_q  <= d2_aux_fwd_nxt;
+		ex_fast_gpr_v_q  <= ex_fast_gpr_nxt;
+		ex_fast_cr_v_q   <= ex_fast_cr_nxt;
+		ex_fast_ca_v_q   <= ex_fast_ca_nxt;
+		ex_fast_ov_v_q   <= ex_fast_ov_nxt;
+		ex_fast_lr_v_q   <= ex_fast_lr_nxt;
+		ex_fast_ctr_v_q  <= ex_fast_ctr_nxt;
 	end
 end
 
@@ -2583,6 +2653,13 @@ always_ff @(posedge clk) begin
 		if ((d1b_aux_fwd_is_q != (d1b_fwd_is_q & d1b_q.upd_we)) |
 		    (d2_aux_fwd_is_q  != (d2_fwd_is_q  & d2_q.upd_we)))
 			$fatal(1, "ppc604_core: d1b/d2_aux_fwd_is_q mismatch");
+		if ((ex_fast_gpr_nxt != (~flush_pipe_q & ~d1_early_redir & ((~ex_v | ex_can_leave) ? (is_fire & is_fast_gpr_v) : ex_fast_gpr_v_q))) |
+		    (ex_fast_cr_nxt  != (~flush_pipe_q & ~d1_early_redir & ((~ex_v | ex_can_leave) ? (is_fire & is_fast_cr_v)  : ex_fast_cr_v_q)))  |
+		    (ex_fast_ca_nxt  != (~flush_pipe_q & ~d1_early_redir & ((~ex_v | ex_can_leave) ? (is_fire & is_fast_ca_v)  : ex_fast_ca_v_q)))  |
+		    (ex_fast_ov_nxt  != (~flush_pipe_q & ~d1_early_redir & ((~ex_v | ex_can_leave) ? (is_fire & is_fast_ov_v)  : ex_fast_ov_v_q)))  |
+		    (ex_fast_lr_nxt  != (~flush_pipe_q & ~d1_early_redir & ((~ex_v | ex_can_leave) ? (is_fire & is_fast_lr_v)  : ex_fast_lr_v_q)))  |
+		    (ex_fast_ctr_nxt != (~flush_pipe_q & ~d1_early_redir & ((~ex_v | ex_can_leave) ? (is_fire & is_fast_ctr_v) : ex_fast_ctr_v_q))))
+			$fatal(1, "ppc604_core: ex_fast_*_nxt cofactor mismatch");
 	end
 end
 /* synthesis translate_on */
@@ -2774,7 +2851,7 @@ ppc604_dcache_vipt u_dcache (
 	.msr_dr             (msr_mem_dr_q),
 	.hid0_dce           (hid0_dce_q),
 	.hid0_dlock         (hid0_dlock_q),
-	.hid0_dcfi          (wb_spr_dc_inval),
+	.hid0_dcfi          (hid0_dcfi_dc_q),
 	.dabr               (wb_dabr),
 	.dcache_ready       (dc_ready),
 	.sb_drain_empty     (dc_sb_drain_empty),
@@ -3949,12 +4026,6 @@ always_ff @(posedge clk) begin
 		ex_d1a_cap_q        <= 3'd0;
 		ex_cr_from_d1_q     <= 1'b0;
 		ex_cr_lat_v_q       <= 1'b0;
-		ex_fast_gpr_v_q     <= 1'b0;
-		ex_fast_cr_v_q      <= 1'b0;
-		ex_fast_ca_v_q      <= 1'b0;
-		ex_fast_ov_v_q      <= 1'b0;
-		ex_fast_lr_v_q      <= 1'b0;
-		ex_fast_ctr_v_q     <= 1'b0;
 		d1_gld_v_q          <= 1'b0;
 		d1_fld_v_q          <= 1'b0;
 		d1b_gld_v_q         <= 1'b0;
@@ -3985,6 +4056,7 @@ always_ff @(posedge clk) begin
 		hid0_ilock_q        <= 1'b0;
 		hid0_dce_q          <= 1'b0;
 		hid0_dlock_q        <= 1'b0;
+		hid0_dcfi_dc_q      <= 1'b0;
 		fpscr_fex_q         <= 1'b0;
 		cq_slot_raw_q       <= 3'd0;
 		older_sys_cr_q      <= 1'b0;
@@ -4076,6 +4148,7 @@ always_ff @(posedge clk) begin
 		hid0_ilock_q     <= wb_hid0[13];
 		hid0_dce_q       <= wb_hid0[14];
 		hid0_dlock_q     <= wb_hid0[12];
+		hid0_dcfi_dc_q   <= wb_spr_dc_inval;
 		fpscr_fex_q      <= wb_fpscr[30];
 
 		// Registered PMU event pulses into u_spr_pmu_wb (2-stage local split severs u_dcache -> PMU!)
@@ -4221,12 +4294,6 @@ always_ff @(posedge clk) begin
 			ex_d1a_cap_q        <= 3'd0;
 			ex_cr_from_d1_q     <= 1'b0;
 			ex_cr_lat_v_q       <= 1'b0;
-			ex_fast_gpr_v_q     <= 1'b0;
-			ex_fast_cr_v_q      <= 1'b0;
-			ex_fast_ca_v_q      <= 1'b0;
-			ex_fast_ov_v_q      <= 1'b0;
-			ex_fast_lr_v_q      <= 1'b0;
-			ex_fast_ctr_v_q     <= 1'b0;
 			d1_gld_v_q        <= 1'b0;
 			d1_fld_v_q        <= 1'b0;
 			d1b_gld_v_q       <= 1'b0;
@@ -4398,12 +4465,6 @@ always_ff @(posedge clk) begin
 				ex_d1a_cap_q    <= 3'd0;
 				ex_cr_from_d1_q <= 1'b0;
 				ex_cr_lat_v_q   <= 1'b0;
-				ex_fast_gpr_v_q <= 1'b0;
-				ex_fast_cr_v_q  <= 1'b0;
-				ex_fast_ca_v_q  <= 1'b0;
-				ex_fast_ov_v_q  <= 1'b0;
-				ex_fast_lr_v_q  <= 1'b0;
-				ex_fast_ctr_v_q <= 1'b0;
 				is_v            <= 1'b0;
 			end else begin
 				if (~ex_v | ex_can_leave) begin
@@ -4412,12 +4473,6 @@ always_ff @(posedge clk) begin
 					ex_d2_cap_q     <= (is_fire & ~d2_slot_ready)  ? is_d2_cap_vec   : 6'd0;
 					ex_cr_from_d1_q <= is_fire & is_cr_from_d1_w;
 					ex_cr_lat_v_q   <= 1'b0;
-					ex_fast_gpr_v_q <= is_fire & is_fast_gpr_v;
-					ex_fast_cr_v_q  <= is_fire & is_fast_cr_v;
-					ex_fast_ca_v_q  <= is_fire & is_fast_ca_v;
-					ex_fast_ov_v_q  <= is_fire & is_fast_ov_v;
-					ex_fast_lr_v_q  <= is_fire & is_fast_lr_v;
-					ex_fast_ctr_v_q <= is_fire & is_fast_ctr_v;
 				end else begin
 					if (d2_slot_ready)
 						ex_d2_cap_q <= {3'd0, ex_d1b_cap_q};
@@ -4755,6 +4810,8 @@ always_ff @(posedge clk) begin
 				$fatal(1, "ppc604_core: is_fast_add_or_ea_q mismatch pc=%08x insn=%08x", is_pkt.pc, is_pkt.insn);
 			if (((ex_v & ex_d2_cap_q[5]) | (is_v & is_d2_fld_c)) & (dc_d2_rdata_fp_lo != dc_d2_rdata[31:0]))
 				$fatal(1, "ppc604_core: dc_d2_rdata_fp_lo mismatch got=%08x exp=%08x", dc_d2_rdata_fp_lo, dc_d2_rdata[31:0]);
+			if (is_z_vec != (is_fast_cmp_d ? (is_op_a ^ is_op_b) : is_log_res))
+				$fatal(1, "ppc604_core: is_z_vec truth-table mismatch pc=%08x", is_pkt.pc);
 		end
 		begin : sim_rl_chk_blk
 			automatic logic [63:0] sim_rl64;
@@ -5006,6 +5063,7 @@ wire _unused_core_ok = &{
 	wb_q.is_sc_raw, wb_q.spr_ill, wb_q.sys_refetch_raw,
 	wb_fold_bd, d1b_is_mffs_w, d1b_fld_miss_v, d2_fld_v, ex_is_mffs_w, is_en_b[9],
 	wb_fpr_live_v, pipe_fpr_v, cq_pop_fpr_v, d2_eq_fra, d2_eq_frb, d2_eq_frc, cq_eq_fra, cq_eq_frb, cq_eq_frc,
+	wb0_hit_a, wb1_hit_a, wb0_hit_b, wb1_hit_b,
 	d2_en_b[15], d2_en_b[13:12], d1b_en_b[15], d1b_en_b[13:12], d1_en_b[14], d1_en_b[12]
 };
 
