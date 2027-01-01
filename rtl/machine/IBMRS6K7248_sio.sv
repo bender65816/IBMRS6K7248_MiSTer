@@ -3,8 +3,8 @@
 //  IBMRS6K7248 - the National PC87312's configuration, and its parallel port
 //
 //  The Super I/O's three configuration registers behind its index (398)
-//  and data (399) ports, as QEMU's PC87312 (hw/isa/pc87312.c) and the
-//  firmware (PC87312Init, ReadPC87312Regs, WritePC87312Regs) use them:
+//  and data (399) ports, per the National Semiconductor PC87312 datasheet and
+//  the system firmware (PC87312Init, ReadPC87312Regs, WritePC87312Regs):
 //    FER (0)  function enable: parallel, UART 1, UART 2, FDC, FDC at 370,
 //             IDE, IDE at 170
 //    FAR (1)  function address: the parallel port (378, 3BC, 278), UART 1
@@ -12,8 +12,8 @@
 //    PTR (2)  power and test
 //  The first read of the index after reset returns the chip's ID, 88; the
 //  next 00; then the index. (The firmware writes each data byte twice, as
-//  the chip asks; any write takes here.) The registers come out of reset as
-//  QEMU's configuration 12 has them (FER 0F, FAR 10, PTR 00); the firmware
+//  the chip asks; any write takes here.) The registers come out of reset per
+//  PC87312 hardware strap configuration 12 (FER 0F, FAR 10, PTR 00); the firmware
 //  sets its own.
 //
 //  The parallel port is here too, as far as the firmware uses it: its data

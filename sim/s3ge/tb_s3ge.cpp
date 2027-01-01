@@ -186,7 +186,7 @@ int main(int argc, char **argv) {
 	for (int y = 0; y < 11; y++) for (int x = 0; x < 21; x++) setpx(40 + x, 640 + y, 0x80 + (x & 7) + 8 * (y & 7));
 	check("pattern fill E0B3", 35, 635, 30, 20);
 
-	// 8b. the pattern is aligned to the screen (86Box's vid_s3.c): a destination pixel takes the pattern's
+	// 8b. the pattern is aligned to the screen (S3 Vision864 datasheet): a destination pixel takes the pattern's
 	// pixel (x & 7, y & 7), wherever the fill starts and in any direction. An 8 x 8 at (16, 602) (y not a
 	// multiple of 8, as OS/2's 864gradd puts its brush at the screen's height + 10) over 13 x 10 at (43, 645)
 	auto patref = [](int x0, int y0, int w, int h) {

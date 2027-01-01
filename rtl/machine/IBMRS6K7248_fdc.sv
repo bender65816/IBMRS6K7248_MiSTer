@@ -9,7 +9,7 @@
 //  register (MSR, 3F4 read) and data rate select (DSR, 3F4 write), the
 //  FIFO (3F5), the digital input register (DIR, 3F7 read: bit 7 the disk
 //  change line, the PS/2 form) and the configuration control register (CCR, 3F7 write).
-//  The command and result phases as QEMU's fdc.c has them: SPECIFY, SENSE
+//  The command and result phases per the Intel 82077AA datasheet: SPECIFY, SENSE
 //  DRIVE STATUS, RECALIBRATE, SEEK, SENSE INTERRUPT STATUS (four results
 //  after a reset), READ ID, the data commands, VERSION (90), CONFIGURE,
 //  DUMPREG, LOCK, PERPENDICULAR MODE; anything else is invalid (80). IRQ 6
@@ -93,22 +93,27 @@ logic [1:0] cur;
 // high nibble, in ms: a real 82077 and its drive take that long; OS/2's dd_flopp signals its waiter from the
 // interrupt thread and the signal is lost when the interrupt comes before the wait does); meanwhile the MSR
 // shows the drive busy (bits 3:0) and SENSE INTERRUPT STATUS answers 80 (invalid)
-logic [31:0] seek_cnt;
+logic [16:0] seek_sub;
+logic [7:0]  seek_steps;
+logic [4:0]  seek_ms;
 logic [1:0]  seek_drv;
 localparam int unsigned MS = CLK_HZ / 1000;
 logic [7:0] spec1, spec2, config_r, precomp, perp;
-wire  [7:0]  srt_ms = 8'd16 - {4'd0, spec1[7:4]};
-function automatic logic [31:0] seek_clocks(input logic [7:0] steps);
+wire  [4:0]  srt_ms = 5'd16 - {1'b0, spec1[7:4]};
+task automatic start_seek(input logic [7:0] steps, input logic [1:0] drv);
 	// at least one step time, so the quickest seek still outlasts a driver's return to its wait
-	seek_clocks = 32'(steps == 8'd0 ? 8'd1 : steps) * 32'(srt_ms) * MS;
-endfunction
+	seek_steps <= (steps == 8'd0) ? 8'd1 : steps;
+	seek_ms    <= srt_ms;
+	seek_sub   <= 17'(MS - 1);
+	seek_drv   <= drv;
+endtask
 logic       lock;
 logic       dchg;                     // the disk change line
 
 // the medium's sectors a track
 wire  [5:0] spt = img_blocks >= 13'd5760 ? 6'd36 : img_blocks >= 13'd2880 ? 6'd18 : img_blocks >= 13'd2400 ? 6'd15 : 6'd9;
 // the medium's data rate: 2.88 MB 1 Mbps, 1.44 MB and 1.2 MB 500 kbps, 720 KB 250 kbps. At another rate the
-// controller finds no address marks (QEMU's fdc: ST0 40, ST1 01, as with no medium): a driver probing the
+// controller finds no address marks (Intel 82077AA datasheet: ST0 40, ST1 01, missing address mark): a driver probing the
 // density (the firmware tries 1 Mbps first) needs that answer
 wire  [1:0] mrate = spt == 6'd36 ? 2'd3 : spt == 6'd9 ? 2'd2 : 2'd0;
 wire        no_marks = !img_in || rate != mrate;
@@ -157,7 +162,7 @@ assign drq = !nd && dor[3] && ((x_rd && pf_ok) || x_wr);
 wire   dma_go = dack && dack_ch == 3'd2;
 // the FIFO, non-DMA: RQM while a byte can move
 wire   pio_rq = nd && ((x_rd && pf_ok) || x_wr);
-wire  [3:0] seek_busy = seek_cnt != 32'd0 ? 4'b0001 << seek_drv : 4'b0000;
+wire  [3:0] seek_busy = (seek_steps != 8'd0) ? (4'b0001 << seek_drv) : 4'b0000;
 wire  [7:0] msr = in_result ? 8'hD0 : exec ? {pio_rq, x_rd, nd, 1'b1, 4'b0001} : (ncmd != 4'd0 ? 8'h90 : 8'h80) | {4'd0, seek_busy};
 
 // a byte to the host taken (DMA or the FIFO), or from it
@@ -185,9 +190,19 @@ always_ff @(posedge clk) begin
 	buf_we <= 1'b0;
 	if (img_mounted) dchg <= 1'b1;
 	if (dma_go && tc) tc_seen <= 1'b1;
-	if (seek_cnt != 32'd0) begin
-		seek_cnt <= seek_cnt - 32'd1;
-		if (seek_cnt == 32'd1) intp <= 1'b1;
+	if (seek_steps != 8'd0) begin
+		if (seek_sub != 17'd0) begin
+			seek_sub <= seek_sub - 17'd1;
+		end else begin
+			seek_sub <= 17'(MS - 1);
+			if (seek_ms > 5'd1) begin
+				seek_ms <= seek_ms - 5'd1;
+			end else begin
+				seek_ms    <= srt_ms;
+				seek_steps <= seek_steps - 8'd1;
+				if (seek_steps == 8'd1) intp <= 1'b1;
+			end
+		end
 	end
 
 	if (sel) begin
@@ -226,21 +241,20 @@ always_ff @(posedge clk) begin
 								// with SE and EC, abnormal termination: ST0 71 for drive 1. OS/2's dd_flopp probes B)
 								cur <= wdata[1:0]; track[wdata[0]] <= 8'd0;
 								st0 <= (wdata[1:0] == 2'd0 ? 8'h20 : 8'h70) | {6'd0, wdata[1:0]};
-								seek_cnt <= seek_clocks(wdata[1:0] == 2'd0 ? track[0] : 8'd79); seek_drv <= wdata[1:0];
+								start_seek(wdata[1:0] == 2'd0 ? track[0] : 8'd79, wdata[1:0]);
 								if (img_in) dchg <= 1'b0;
 							end
 							8'h0F: begin                                                   // SEEK
 								cur <= cmdb[1][1:0]; track[cmdb[1][0]] <= wdata;
 								st0 <= 8'h20 | {6'd0, cmdb[1][1:0]};
-								seek_cnt <= seek_clocks(wdata > track[cmdb[1][0]] ? wdata - track[cmdb[1][0]] : track[cmdb[1][0]] - wdata);
-								seek_drv <= cmdb[1][1:0];
+								start_seek(wdata > track[cmdb[1][0]] ? wdata - track[cmdb[1][0]] : track[cmdb[1][0]] - wdata, cmdb[1][1:0]);
 								if (img_in) dchg <= 1'b0;
 							end
 							8'h8F, 8'hCF: begin                                            // RELATIVE SEEK
 								cur <= cmdb[1][1:0];
 								track[cmdb[1][0]] <= cmdb[0][6] ? track[cmdb[1][0]] - wdata : track[cmdb[1][0]] + wdata;
 								st0 <= 8'h20 | {6'd0, cmdb[1][1:0]};
-								seek_cnt <= seek_clocks(wdata); seek_drv <= cmdb[1][1:0];
+								start_seek(wdata, cmdb[1][1:0]);
 								if (img_in) dchg <= 1'b0;
 							end
 							8'h08: begin                                                   // SENSE INTERRUPT STATUS
@@ -385,7 +399,7 @@ always_ff @(posedge clk) begin
 		X_WR_W: if (sec_ack != ack_q) xs <= X_NEXT;
 		X_NEXT: begin
 			// the next sector, unless the terminal count came or the track (and with MT, head 1) ended;
-			// past head 1's last sector with MT the result's H is back to 0 (the 82077's, QEMU's). The
+			// past head 1's last sector with MT the result's H is back to 0 (Intel 82077AA datasheet). The
 			// result's ID is the next sector's either way: a terminal count on EOT gives head 1 sector 1
 			// (MT, head 0) or the next cylinder's sector 1, as the 82077's table has it (Solaris's fd
 			// driver goes on from the result's C, H, R: R EOT + 1 sent it to a sector that is not there)
@@ -437,7 +451,8 @@ always_ff @(posedge clk) begin
 
 	if (reset) begin
 		dor <= 8'h00; tdr <= 8'h00; ccr <= 8'h00; rate <= 2'd0; ncmd <= 4'd0; in_result <= 1'b0; intp <= 1'b0;
-		sensei <= 3'd0; st0 <= 8'hC0; track[0] <= 8'd0; track[1] <= 8'd0; cur <= 2'd0; seek_cnt <= 32'd0; seek_drv <= 2'd0;
+		sensei <= 3'd0; st0 <= 8'hC0; track[0] <= 8'd0; track[1] <= 8'd0; cur <= 2'd0;
+		seek_sub <= 17'd0; seek_steps <= 8'd0; seek_ms <= 5'd0; seek_drv <= 2'd0;
 		spec1 <= 8'h00; spec2 <= 8'h00; config_r <= 8'h20; precomp <= 8'h00; perp <= 8'h00; lock <= 1'b0;
 		xs <= X_IDLE; dchg <= 1'b1; sec_req <= 1'b0; pf_ok <= 1'b0;
 	end

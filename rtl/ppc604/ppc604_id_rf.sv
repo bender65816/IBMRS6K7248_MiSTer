@@ -419,7 +419,9 @@ module ppc604_id_rf
 	// Reconstruct pure-insn fields into id_dec for DSPPC604_seq
 	assign id_dec = fill_dec_insn_fields(id_dec_q, id_insn, 1'b0);
 
-	// ID Stage: DSPPC604_seq driven from id_dec
+	// ID Stage: DSPPC604_seq driven from id_dec (registered id_xer_bc_q severs u_spr_pmu_wb.xer -> fq_ready -> pc_f)
+	logic [6:0] id_xer_bc_q;
+	logic       xer_busy_d1_q;
 	wire id_seq_valid = id_valid & ~id_pkt.isi_fault;
 	DSPPC604_seq u_seq (
 		.clk       (clk),
@@ -434,7 +436,7 @@ module ppc604_id_rf
 		.ldux_rb   (id_ldux_rb),
 		.upd_store (id_upd_store),
 		.upd_load  (id_upd_load),
-		.xer_count (xer_byte_cnt),
+		.xer_count (id_xer_bc_q),
 		.take      (id_take),
 		.uop       (id_uop),
 		.first     (id_first),
@@ -1129,7 +1131,11 @@ module ppc604_id_rf
 	wire skid_writes_xer = seq_skid_valid & seq_skid_xer_wr;
 	wire rf_writes_xer   = rf_valid       & rf_is_mtspr_xer_q;
 	wire ex_writes_xer   = ex_valid_q     & ex_is_mtspr_xer_q;
-	assign id_hold_xer   = id_wait_xer & (skid_writes_xer | rf_writes_xer | ex_writes_xer | haz_in.xer_busy);
+	always_ff @(posedge clk) begin
+		id_xer_bc_q   <= xer_byte_cnt;
+		xer_busy_d1_q <= (reset | flush) ? 1'b0 : (skid_writes_xer | rf_writes_xer | ex_writes_xer | haz_in.xer_busy);
+	end
+	assign id_hold_xer   = id_wait_xer & (skid_writes_xer | rf_writes_xer | ex_writes_xer | haz_in.xer_busy | xer_busy_d1_q);
 
 	// ID advances whenever seq_skid is empty (100% severed from rf_hazard / rf_ready)
 	assign id_take      = id_valid & ~seq_skid_valid & ~id_hold_xer;
@@ -1455,6 +1461,8 @@ module ppc604_id_rf
 
 	/* synthesis translate_off */
 	always_ff @(posedge clk) begin
+		if (~reset && id_seq_valid && id_wait_xer && ~id_hold_xer && (id_xer_bc_q != xer_byte_cnt))
+			$fatal(1, "ppc604_id_rf: id_xer_bc_q %0d != xer_byte_cnt %0d", id_xer_bc_q, xer_byte_cnt);
 		if (!AUTO_SCOREBOARD && ~reset && def_v_q) begin
 			if ((wb_w0_v && (wb_in.gpr_rd0[0] == def_rd_q[0])) ||
 			    (wb_w1_v && (wb_in.gpr_rd1[0] == def_rd_q[0])))

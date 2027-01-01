@@ -2432,7 +2432,7 @@ wire [31:0] msr_d = reset ? 32'h00000040 :
 
 // ---- the reservation ---------------------------------------------------------
 // Set when lwarx's load completes, cleared when stwcx.'s store completes,
-// with no address compare (as the 604 and dingusppc). An exception leaves it
+// with no address compare (per the MPC604 RISC Microprocessor User's Manual). An exception leaves it
 // alone. stwcx. in EX decides on the value as of the end of this cycle, so a
 // lwarx completing in MEM at the same time counts.
 logic resv_valid;
