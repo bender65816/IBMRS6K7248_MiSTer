@@ -869,6 +869,483 @@ void test_fpu_wrap(Vppc_ex_tb* tb, Rng& rng) {
     std::printf("[PASS] ppc604_fpu_wrap (8-entry CQ): in-order commit, back-to-back FPSCR bypass, busy bitmap verified\n");
 }
 
+uint32_t measure_fpu_direct_latency(Vppc_ex_tb* tb, uint8_t op, bool single,
+                                    uint64_t a, uint64_t b, uint64_t c, uint32_t fpscr) {
+    tb->fpu_flush          = 0;
+    tb->fpu_req_cq_push    = 0;
+    tb->fpu_ctl_op         = op;
+    tb->fpu_ctl_single     = single;
+    tb->fpu_ctl_rc         = 0;
+    tb->fpu_a              = a;
+    tb->fpu_b              = b;
+    tb->fpu_c              = c;
+    tb->fpu_fpscr_in       = fpscr;
+    tb->fpu_req_valid      = 1;
+    tb->fpu_resp_ready     = 0;
+    tb->ref_fpu_req_valid  = 0;
+    tb->ref_fpu_resp_ready = 0;
+
+    tb->eval();
+    if (!tb->dut_fpu_req_ready) fail("FPU not ready at start of latency check");
+    tick(tb); // cycle 0 -> 1: request accepted
+    tb->fpu_req_valid = 0;
+
+    uint32_t lat = 0;
+    for (uint32_t c_idx = 1; c_idx <= 64; c_idx++) {
+        tb->eval();
+        if (tb->dut_fpu_resp_valid) {
+            lat = c_idx;
+            tb->fpu_resp_ready = 1;
+            tick(tb);
+            tb->fpu_resp_ready = 0;
+            break;
+        }
+        tick(tb);
+    }
+    if (lat == 0) fail("FPU latency check timed out");
+    return lat;
+}
+
+uint32_t measure_fpu_cq_pop_latency(Vppc_ex_tb* tb, uint8_t op, bool single,
+                                    uint64_t a, uint64_t b, uint64_t c, uint32_t fpscr) {
+    tb->fpu_flush          = 0;
+    tb->fpu_req_cq_push    = 1;
+    tb->fpu_req_pc         = 0x3000;
+    tb->fpu_req_insn       = 0xFC000000u;
+    tb->fpu_req_frd        = 7;
+    tb->fpu_req_frd_wr     = (op != FPU_CMPU && op != FPU_CMPO);
+    tb->fpu_req_fpscr_wr   = !(op >= FPU_MR && op <= FPU_SEL);
+    tb->fpu_req_cr_wr      = (op == FPU_CMPU || op == FPU_CMPO);
+    tb->fpu_req_cr_fld     = 1;
+    tb->fpu_ctl_op         = op;
+    tb->fpu_ctl_single     = single;
+    tb->fpu_ctl_rc         = 0;
+    tb->fpu_a              = a;
+    tb->fpu_b              = b;
+    tb->fpu_c              = c;
+    tb->fpu_fpscr_in       = fpscr;
+    tb->cq_arch_fpscr_in   = fpscr;
+    tb->fpu_req_valid      = 1;
+    tb->fpu_resp_ready     = 0;
+    tb->cq_pop_ready       = 0;
+    tb->ref_fpu_req_valid  = 0;
+    tb->ref_fpu_resp_ready = 0;
+
+    tb->eval();
+    if (!tb->dut_fpu_req_ready || !tb->cq_empty) fail("CQ not empty/ready at start of CQ latency check");
+    tick(tb); // cycle 0 -> 1: request accepted into empty CQ
+    tb->fpu_req_valid = 0;
+
+    uint32_t lat = 0;
+    for (uint32_t c_idx = 1; c_idx <= 64; c_idx++) {
+        tb->eval();
+        if (tb->cq_pop_valid) {
+            lat = c_idx;
+            tb->cq_pop_ready = 1;
+            tick(tb);
+            tb->cq_pop_ready = 0;
+            break;
+        }
+        tick(tb);
+    }
+    if (lat == 0) fail("CQ pop latency check timed out");
+    return lat;
+}
+
+uint32_t sw_fpscr_merge(uint32_t base_f, bool fpscr_wr, bool is_cmp,
+                        uint32_t set_bits, bool fr, bool fi, bool fprf_we, uint8_t fprf) {
+    if (!fpscr_wr) return base_f;
+    constexpr uint32_t STICKY = 0x1FF80700u;
+    constexpr uint32_t VX_ALL = 0x01F80700u;
+    uint32_t m = base_f;
+    if (!is_cmp) {
+        m = (m & ~(3u << 17)) | ((uint32_t(fr) << 18) | (uint32_t(fi) << 17));
+    }
+    if (fprf_we) {
+        uint8_t f5 = is_cmp ? uint8_t(((base_f >> 12) & 0x10u) | (fprf & 0x0Fu)) : (fprf & 0x1Fu);
+        m = (m & ~(0x1Fu << 12)) | (uint32_t(f5) << 12);
+    }
+    if ((set_bits & ~base_f & STICKY) != 0) m |= 0x80000000u;
+    m |= (set_bits & STICKY);
+    bool vx = (m & VX_ALL) != 0;
+    if (vx) m |= (1u << 29); else m &= ~(1u << 29);
+    bool fex = (vx && ((m >> 7) & 1)) ||
+               (((m >> 28) & 1) && ((m >> 6) & 1)) ||
+               (((m >> 27) & 1) && ((m >> 5) & 1)) ||
+               (((m >> 26) & 1) && ((m >> 4) & 1)) ||
+               (((m >> 25) & 1) && ((m >> 3) & 1));
+    if (fex) m |= (1u << 30); else m &= ~(1u << 30);
+    return m;
+}
+
+void test_fpu_pipelined_latency_and_cq(Vppc_ex_tb* tb, Rng& rng) {
+    // 1. Exact latency assertions (non-cancelling normal operands + close-cancellation check)
+    const uint64_t v_a = 0x3FF8000000000000ULL; // 1.5   (exp = 0)
+    const uint64_t v_b = 0x4040200000000000ULL; // 32.25 (exp = 5)
+    const uint64_t v_c = 0x400A000000000000ULL; // 3.25  (exp = 1)
+    const uint64_t v_close = 0x3FF8000010000000ULL; // close cancellation (~1.5)
+
+    uint32_t lat_fmr   = measure_fpu_direct_latency(tb, FPU_MR,    false, v_a, v_b, v_c, 0);
+    uint32_t lat_fneg  = measure_fpu_direct_latency(tb, FPU_NEG,   false, v_a, v_b, v_c, 0);
+    uint32_t lat_fabs  = measure_fpu_direct_latency(tb, FPU_ABS,   false, v_a, v_b, v_c, 0);
+    uint32_t lat_fnabs = measure_fpu_direct_latency(tb, FPU_NABS,  false, v_a, v_b, v_c, 0);
+    uint32_t lat_fsel  = measure_fpu_direct_latency(tb, FPU_SEL,   false, v_a, v_b, v_c, 0);
+    uint32_t lat_fcmpu = measure_fpu_direct_latency(tb, FPU_CMPU,  false, v_a, v_b, v_c, 0);
+    uint32_t lat_fcmpo = measure_fpu_direct_latency(tb, FPU_CMPO,  false, v_a, v_b, v_c, 0);
+
+    if (lat_fmr > 2 || lat_fneg > 2 || lat_fabs > 2 || lat_fnabs > 2 ||
+        lat_fsel > 2 || lat_fcmpu > 2 || lat_fcmpo > 2) {
+        std::fprintf(stderr, "Fast-path latency > 2 cyc: fmr=%u fsel=%u fcmpu=%u fcmpo=%u\n",
+                     lat_fmr, lat_fsel, lat_fcmpu, lat_fcmpo);
+        fail("Fast-path fmr/fsel/fcmp latency exceeded 2 cycles");
+    }
+
+    uint32_t lat_fmul   = measure_fpu_direct_latency(tb, FPU_MUL,   false, v_a, v_b, v_c, 0);
+    uint32_t lat_frsp   = measure_fpu_direct_latency(tb, FPU_RSP,   false, v_a, v_b, v_c, 0);
+    uint32_t lat_fadd   = measure_fpu_direct_latency(tb, FPU_ADD,   false, v_a, v_b, v_c, 0);
+    uint32_t lat_fsub   = measure_fpu_direct_latency(tb, FPU_SUB,   false, v_a, v_b, v_c, 0);
+    uint32_t lat_fsub_p = measure_fpu_direct_latency(tb, FPU_SUB,   false, v_b, v_a, v_c, 0);
+    uint32_t lat_fmadd  = measure_fpu_direct_latency(tb, FPU_MADD,  false, v_a, v_b, v_c, 0);
+    uint32_t lat_fmsub  = measure_fpu_direct_latency(tb, FPU_MSUB,  false, v_a, v_b, v_c, 0);
+    uint32_t lat_fnmadd = measure_fpu_direct_latency(tb, FPU_NMADD, false, v_a, v_b, v_c, 0);
+    uint32_t lat_fnmsub = measure_fpu_direct_latency(tb, FPU_NMSUB, false, v_a, v_b, v_c, 0);
+    uint32_t lat_cancel = measure_fpu_direct_latency(tb, FPU_SUB,   false, v_a, v_close, v_c, 0);
+
+    uint32_t cql_fmr    = measure_fpu_cq_pop_latency(tb, FPU_MR,    false, v_a, v_b, v_c, 0);
+    uint32_t cql_fmul   = measure_fpu_cq_pop_latency(tb, FPU_MUL,   false, v_a, v_b, v_c, 0);
+    uint32_t cql_fadd   = measure_fpu_cq_pop_latency(tb, FPU_ADD,   false, v_a, v_b, v_c, 0);
+    uint32_t cql_fsub_p = measure_fpu_cq_pop_latency(tb, FPU_SUB,   false, v_b, v_a, v_c, 0);
+    uint32_t cql_fsub_z = measure_fpu_cq_pop_latency(tb, FPU_SUB,   false, v_a, v_b, v_c, 0);
+    uint32_t cql_fmadd  = measure_fpu_cq_pop_latency(tb, FPU_MADD,  false, v_a, v_b, v_c, 0);
+
+    if (lat_fmul > 5 || lat_frsp > 5 || lat_fadd > 5 || lat_fsub_p > 5 || lat_fsub > 6 ||
+        lat_fmadd > 6 || lat_fmsub > 7 || lat_fnmadd > 6 || lat_fnmsub > 7 || lat_cancel > 8 ||
+        cql_fmr != lat_fmr + 1 || cql_fmul != lat_fmul + 1 || cql_fadd != lat_fadd + 1 ||
+        cql_fsub_p != lat_fsub_p + 1 || cql_fsub_z != lat_fsub + 1 || cql_fmadd != lat_fmadd + 1) {
+        std::fprintf(stderr,
+                     "Arith/CQ latency exceeded target: dir(fmul=%u fadd=%u fsub=%u/%u fmadd=%u cancel=%u) cq(fmr=%u fmul=%u fadd=%u fsub=%u/%u fmadd=%u)\n",
+                     lat_fmul, lat_fadd, lat_fsub_p, lat_fsub, lat_fmadd, lat_cancel,
+                     cql_fmr, cql_fmul, cql_fadd, cql_fsub_p, cql_fsub_z, cql_fmadd);
+        fail("Arithmetic or empty-CQ pop latency exceeded target");
+    }
+
+    // 2. Pipelined CQ Initiation Interval (II) & Multi-In-Flight Concurrency checks
+    auto measure_stream_ii = [&](uint8_t op, int n_ops, uint32_t& first_ii, uint32_t& max_ii,
+                                 double& avg_ii, uint32_t& max_cq_cnt) {
+        tb->fpu_flush = 1;
+        tick(tb);
+        tb->fpu_flush = 0;
+        tb->cq_arch_fpscr_in = 0;
+        tb->cq_pop_ready = 1;
+
+        std::vector<uint32_t> fire_cyc;
+        fire_cyc.reserve(n_ops);
+        int issued = 0, retired = 0;
+        max_cq_cnt = 0;
+
+        for (uint32_t cyc = 0; cyc < 400 && retired < n_ops; cyc++) {
+            tb->fpu_req_valid    = (issued < n_ops) ? 1 : 0;
+            tb->fpu_req_cq_push  = 1;
+            tb->fpu_req_pc       = 0x4000u + 4u * issued;
+            tb->fpu_req_insn     = 0xFC000100u + issued;
+            tb->fpu_req_frd      = issued & 31;
+            tb->fpu_req_frd_wr   = (op != FPU_CMPU && op != FPU_CMPO);
+            tb->fpu_req_fpscr_wr = (op < FPU_MR || op >= FPU_RES);
+            tb->fpu_req_cr_wr    = 0;
+            tb->fpu_req_cr_fld   = 1;
+            tb->fpu_ctl_op       = op;
+            tb->fpu_ctl_single   = 0;
+            tb->fpu_ctl_rc       = 0;
+            tb->fpu_a            = v_a;
+            tb->fpu_b            = v_b;
+            tb->fpu_c            = v_c;
+            tb->fpu_fpscr_in     = 0;
+
+            tb->eval();
+            if (tb->cq_count > max_cq_cnt) max_cq_cnt = tb->cq_count;
+            bool fire = tb->fpu_req_valid && tb->dut_fpu_req_ready;
+            bool pop  = tb->cq_pop_valid && tb->cq_pop_ready;
+            if (fire) {
+                fire_cyc.push_back(cyc);
+                issued++;
+            }
+            if (pop) {
+                if (tb->cq_pop_fpscr_wr) tb->cq_arch_fpscr_in = tb->cq_pop_fpscr_out;
+                retired++;
+            }
+            tick(tb);
+        }
+        tb->fpu_req_valid = 0;
+        if (issued != n_ops || retired != n_ops) fail("CQ stream II test did not finish");
+        first_ii = fire_cyc[1] - fire_cyc[0];
+        max_ii = 0;
+        for (int i = 1; i < n_ops; i++) {
+            uint32_t d = fire_cyc[i] - fire_cyc[i - 1];
+            if (d > max_ii) max_ii = d;
+        }
+        avg_ii = double(fire_cyc[n_ops - 1] - fire_cyc[0]) / double(n_ops - 1);
+    };
+
+    uint32_t fmadd_ii1 = 0, fmadd_iimax = 0, fmadd_maxcnt = 0;
+    double   fmadd_iiavg = 0.0;
+    measure_stream_ii(FPU_MADD, 32, fmadd_ii1, fmadd_iimax, fmadd_iiavg, fmadd_maxcnt);
+    if (fmadd_ii1 > 4 || fmadd_iimax > 4 || fmadd_maxcnt < 2) {
+        std::fprintf(stderr, "fmadd II failed: ii1=%u iimax=%u avg=%.2f max_cq_cnt=%u\n",
+                     fmadd_ii1, fmadd_iimax, fmadd_iiavg, fmadd_maxcnt);
+        fail("fmadd initiation interval > 4 cycles or failed multi-in-flight overlap");
+    }
+
+    uint32_t fmul_ii1 = 0, fmul_iimax = 0, fmul_maxcnt = 0;
+    double   fmul_iiavg = 0.0;
+    measure_stream_ii(FPU_MUL, 32, fmul_ii1, fmul_iimax, fmul_iiavg, fmul_maxcnt);
+    if (fmul_iimax > 3 || fmul_maxcnt < 2)
+        fail("fmul initiation interval > 3 cycles or failed multi-in-flight overlap");
+
+    uint32_t fadd_ii1 = 0, fadd_iimax = 0, fadd_maxcnt = 0;
+    double   fadd_iiavg = 0.0;
+    measure_stream_ii(FPU_ADD, 32, fadd_ii1, fadd_iimax, fadd_iiavg, fadd_maxcnt);
+    if (fadd_ii1 > 2 || fadd_iimax > 3 || fadd_maxcnt < 2)
+        fail("fadd initiation interval > 3 cycles or first-II > 2");
+
+    uint32_t fsel_ii1 = 0, fsel_iimax = 0, fsel_maxcnt = 0;
+    double   fsel_iiavg = 0.0;
+    measure_stream_ii(FPU_SEL, 32, fsel_ii1, fsel_iimax, fsel_iiavg, fsel_maxcnt);
+    if (fsel_iimax > 2)
+        fail("fsel initiation interval > 2 cycles");
+
+    uint32_t fcmp_ii1 = 0, fcmp_iimax = 0, fcmp_maxcnt = 0;
+    double   fcmp_iiavg = 0.0;
+    measure_stream_ii(FPU_CMPO, 32, fcmp_ii1, fcmp_iimax, fcmp_iiavg, fcmp_maxcnt);
+    if (fcmp_iimax > 2)
+        fail("fcmpo initiation interval > 2 cycles");
+
+    std::printf("[PASS] ppc604_fpu_wrap latency & II: fmr/fsel/fcmp=%u/%u/%u cyc (cq=%u, II=%.2f), fmul=%u cyc (cq=%u, II=%.2f), fadd=%u cyc (cq=%u, first-II=%u, II=%.2f), fsub=%u/%u cyc, fmadd=%u cyc (cq=%u, II=%.2f, max_inflight=%u)\n",
+                lat_fmr, lat_fsel, lat_fcmpu, cql_fmr, fsel_iiavg,
+                lat_fmul, cql_fmul, fmul_iiavg,
+                lat_fadd, cql_fadd, fadd_ii1, fadd_iiavg,
+                lat_fsub_p, lat_fsub,
+                lat_fmadd, cql_fmadd, fmadd_iiavg, fmadd_maxcnt);
+
+    // 3. 50,000-vector randomized multi-in-flight pipelined CQ stress vs DSPPC604_fpu
+    struct CqRefVec {
+        uint8_t  op;
+        bool     single, rc, frd_wr, fpscr_wr, cr_wr;
+        uint8_t  frd, cr_fld;
+        uint32_t pc, insn;
+        uint64_t a, b, c;
+        uint64_t exp_res;
+        bool     exp_we;
+        uint32_t exp_set;
+        bool     exp_fr, exp_fi, exp_fprf_we;
+        uint8_t  exp_fprf;
+        bool     exp_cmp;
+    };
+
+    const int NBATCH = 2500;
+    const int BSIZE  = 20;
+    for (int batch = 0; batch < NBATCH; batch++) {
+        uint32_t mode_fpscr = rng.next32() & 0x000000FFu; // RN, NI, VE..XE
+        std::vector<CqRefVec> vecs(BSIZE);
+
+        // Step A: Collect golden per-op effects from DSPPC604_fpu
+        tb->fpu_req_valid = 0;
+        tb->cq_pop_ready  = 0;
+        for (int k = 0; k < BSIZE; k++) {
+            CqRefVec& v = vecs[k];
+            uint32_t r  = rng.next32();
+            v.op        = static_cast<uint8_t>(r % 20);
+            v.single    = (v.op == FPU_RES) ? true : ((v.op <= FPU_NMSUB) ? (((r >> 5) & 1) != 0) : false);
+            v.rc        = ((r >> 6) & 1) != 0;
+            v.frd       = (r >> 7) & 31;
+            v.frd_wr    = (v.op != FPU_CMPU && v.op != FPU_CMPO);
+            v.fpscr_wr  = !(v.op >= FPU_MR && v.op <= FPU_SEL);
+            v.cr_wr     = (v.op == FPU_CMPU || v.op == FPU_CMPO) || v.rc;
+            v.cr_fld    = (v.op == FPU_CMPU || v.op == FPU_CMPO) ? ((r >> 12) & 7) : 1;
+            v.pc        = 0x80000000u + uint32_t(batch * BSIZE + k) * 4u;
+            v.insn      = 0xFC000000u ^ r;
+            v.a         = gen_fp64(rng);
+            v.b         = gen_fp64(rng);
+            v.c         = gen_fp64(rng);
+
+            tb->fpu_ctl_op         = v.op;
+            tb->fpu_ctl_single     = v.single;
+            tb->fpu_ctl_rc         = v.rc;
+            tb->fpu_a              = v.a;
+            tb->fpu_b              = v.b;
+            tb->fpu_c              = v.c;
+            tb->fpu_fpscr_in       = mode_fpscr;
+            tb->ref_fpu_req_valid  = 1;
+            tb->ref_fpu_resp_ready = 0;
+
+            bool is_ref_simple = (v.op >= FPU_MR && v.op <= FPU_SEL);
+            bool got = false;
+            for (int c_idx = 0; c_idx < 80; c_idx++) {
+                tb->eval();
+                bool r_fire = tb->ref_fpu_req_valid && tb->ref_fpu_req_ready;
+                if (tb->ref_fpu_resp_valid) {
+                    got           = true;
+                    v.exp_res     = tb->ref_fpu_result;
+                    v.exp_we      = tb->ref_fpu_result_we;
+                    v.exp_set     = tb->ref_fpu_set_out;
+                    v.exp_fr      = tb->ref_fpu_fr_out;
+                    v.exp_fi      = tb->ref_fpu_fi_out;
+                    v.exp_fprf_we = tb->ref_fpu_fprf_we_out;
+                    v.exp_fprf    = tb->ref_fpu_fprf_out;
+                    v.exp_cmp     = tb->ref_fpu_cmp_out;
+                    tb->ref_fpu_resp_ready = 1;
+                }
+                tick(tb);
+                if (r_fire && !is_ref_simple) tb->ref_fpu_req_valid = 0;
+                if (got) {
+                    tb->ref_fpu_resp_ready = 0;
+                    tb->ref_fpu_req_valid  = 0;
+                    break;
+                }
+            }
+            if (!got) fail("Reference FPU timeout during CQ stress setup");
+        }
+
+        // Step B: Stream all BSIZE ops concurrently into DUT CQ with random backpressure
+        uint32_t arch_fpscr = mode_fpscr | (rng.next32() & 0x1FF9F700u);
+        // Normalize initial VX / FEX summary bits on arch_fpscr
+        arch_fpscr = sw_fpscr_merge(arch_fpscr, true, true, 0, false, false, false, 0);
+        if ((rng.next32() & 1) != 0) arch_fpscr |= 0x80000000u;
+
+        int issued = 0, retired = 0;
+        for (int cyc = 0; cyc < 1000 && retired < BSIZE; cyc++) {
+            bool pop_rdy = ((rng.next32() & 3) != 0); // 75% pop ready, 25% stall
+            tb->cq_pop_ready     = pop_rdy;
+            tb->cq_arch_fpscr_in = arch_fpscr;
+
+            if (issued < BSIZE) {
+                const CqRefVec& iv = vecs[issued];
+                tb->fpu_req_valid    = 1;
+                tb->fpu_req_cq_push  = 1;
+                tb->fpu_req_pc       = iv.pc;
+                tb->fpu_req_insn     = iv.insn;
+                tb->fpu_req_frd      = iv.frd;
+                tb->fpu_req_frd_wr   = iv.frd_wr;
+                tb->fpu_req_fpscr_wr = iv.fpscr_wr;
+                tb->fpu_req_cr_wr    = iv.cr_wr;
+                tb->fpu_req_cr_fld   = iv.cr_fld;
+                tb->fpu_ctl_op       = iv.op;
+                tb->fpu_ctl_single   = iv.single;
+                tb->fpu_ctl_rc       = iv.rc;
+                tb->fpu_a            = iv.a;
+                tb->fpu_b            = iv.b;
+                tb->fpu_c            = iv.c;
+                tb->fpu_fpscr_in     = mode_fpscr;
+            } else {
+                tb->fpu_req_valid = 0;
+            }
+
+            tb->eval();
+
+            uint32_t exp_cnt = static_cast<uint32_t>(issued - retired);
+            if (tb->cq_count != exp_cnt || tb->cq_empty != (exp_cnt == 0)) {
+                std::fprintf(stderr, "CQ count/empty mismatch batch=%d cyc=%d got_cnt=%u exp_cnt=%u empty=%d\n",
+                             batch, cyc, tb->cq_count, exp_cnt, tb->cq_empty);
+                fail("CQ count/empty invariant violated");
+            }
+
+            // Verify cq_fpr_busy covers every unretired frd_wr op (allowing head in cq_pop_valid with exp_we==0)
+            uint32_t req_busy_must = 0, req_busy_may = 0;
+            for (int u = retired; u < issued; u++) {
+                if (vecs[u].frd_wr) {
+                    req_busy_may |= (1u << vecs[u].frd);
+                    if (!(u == retired && tb->cq_pop_valid && !vecs[u].exp_we))
+                        req_busy_must |= (1u << vecs[u].frd);
+                }
+            }
+            if ((tb->cq_fpr_busy & req_busy_must) != req_busy_must ||
+                (tb->cq_fpr_busy & ~req_busy_may) != 0) {
+                std::fprintf(stderr, "CQ busy bitmap mismatch batch=%d got=%08x must=%08x may=%08x\n",
+                             batch, tb->cq_fpr_busy, req_busy_must, req_busy_may);
+                fail("CQ busy bitmap invariant violated");
+            }
+
+            bool d_fire = tb->fpu_req_valid && tb->dut_fpu_req_ready;
+            bool d_pop  = tb->cq_pop_valid && pop_rdy;
+            uint32_t next_arch_fpscr = arch_fpscr;
+
+            if (d_pop) {
+                const CqRefVec& rv = vecs[retired];
+                uint32_t exp_fpscr = sw_fpscr_merge(arch_fpscr, rv.fpscr_wr, rv.exp_cmp,
+                                                    rv.exp_set, rv.exp_fr, rv.exp_fi,
+                                                    rv.exp_fprf_we, rv.exp_fprf);
+                uint8_t exp_cr  = rv.exp_cmp ? (rv.exp_fprf & 0xFu) : uint8_t((exp_fpscr >> 28) & 0xFu);
+                bool    exp_fex = ((exp_fpscr >> 30) & 1u) != 0;
+                bool    exp_fwe = rv.frd_wr && rv.exp_we;
+
+                if (tb->cq_pop_pc        != rv.pc ||
+                    tb->cq_pop_insn      != rv.insn ||
+                    tb->cq_pop_frd       != rv.frd ||
+                    tb->cq_pop_frd_we    != exp_fwe ||
+                    tb->cq_pop_fpscr_wr  != rv.fpscr_wr ||
+                    tb->cq_pop_cr_wr     != rv.cr_wr ||
+                    tb->cq_pop_cr_fld    != rv.cr_fld ||
+                    tb->cq_pop_result    != rv.exp_res ||
+                    tb->cq_pop_fpscr_out != exp_fpscr ||
+                    tb->cq_pop_cr_out    != exp_cr ||
+                    tb->cq_pop_fex       != exp_fex) {
+                    std::fprintf(stderr,
+                        "CQ stream mismatch batch=%d idx=%d op=%u sgl=%d\n"
+                        "  DUT: res=%016llx fwe=%d fpscr=%08x cr=%x fex=%d\n"
+                        "  EXP: res=%016llx fwe=%d fpscr=%08x cr=%x fex=%d\n",
+                        batch, retired, rv.op, rv.single,
+                        (unsigned long long)tb->cq_pop_result, tb->cq_pop_frd_we, tb->cq_pop_fpscr_out, tb->cq_pop_cr_out, tb->cq_pop_fex,
+                        (unsigned long long)rv.exp_res, exp_fwe, exp_fpscr, exp_cr, exp_fex);
+                    fail("Multi-in-flight CQ retirement mismatch");
+                }
+                if (rv.fpscr_wr) next_arch_fpscr = exp_fpscr;
+            }
+
+            tick(tb);
+            if (d_fire) issued++;
+            if (d_pop) {
+                retired++;
+                arch_fpscr = next_arch_fpscr;
+            }
+        }
+        tb->fpu_req_valid = 0;
+        if (retired != BSIZE) fail("Multi-in-flight CQ batch timed out");
+        tb->eval();
+        if (!tb->cq_empty || tb->cq_count != 0 || tb->cq_fpr_busy != 0 || tb->cq_pop_valid)
+            fail("CQ not empty at end of stress batch");
+
+        // Periodically test mid-flight flush recovery with multiple ops concurrently in-flight
+        if ((batch & 63) == 0) {
+            tb->cq_pop_ready = 0;
+            for (int m = 0; m < 4; m++) {
+                tb->fpu_req_valid   = 1;
+                tb->fpu_req_cq_push = 1;
+                tb->fpu_req_frd     = m + 1;
+                tb->fpu_req_frd_wr  = 1;
+                tb->fpu_ctl_op      = (m & 1) ? FPU_MADD : FPU_DIV;
+                tb->fpu_a           = v_a;
+                tb->fpu_b           = v_b;
+                tb->fpu_c           = v_c;
+                for (int w = 0; w < 10; w++) {
+                    tb->eval();
+                    bool f = tb->dut_fpu_req_ready;
+                    tick(tb);
+                    if (f) break;
+                }
+            }
+            tb->fpu_req_valid = 0;
+            tb->fpu_flush = 1;
+            tick(tb);
+            tb->fpu_flush = 0;
+            tb->eval();
+            if (!tb->cq_empty || tb->cq_count != 0 || tb->cq_fpr_busy != 0 ||
+                tb->cq_pop_valid || !tb->dut_fpu_req_ready)
+                fail("Multi-in-flight CQ flush recovery failed");
+        }
+    }
+    std::printf("[PASS] ppc604_fpu_wrap (pipelined multi-in-flight CQ stress): %d randomized vectors + mid-flight flush verified\n",
+                NBATCH * BSIZE);
+}
+
 void wb_reset_mode(Vppc_ex_tb* tb, bool mode_604e, uint8_t pll_cfg) {
     clear_wb_inputs(tb);
     tb->wb_reset        = 1;
@@ -1293,6 +1770,7 @@ int main(int argc, char** argv) {
     test_alu_rot(tb, rng);
     test_div_r4(tb, rng);
     test_fpu_wrap(tb, rng);
+    test_fpu_pipelined_latency_and_cq(tb, rng);
     test_spr_pmu_wb(tb);
 
     std::printf("\nALL TESTS PASSED: %llu total differential vectors + full supervisor/PMU/debug suite\n",

@@ -736,7 +736,7 @@ int main(int argc, char** argv) {
           "Speculative flush rollback failed! Expected 0xAA22BBCC, got 0x%llx",
           (unsigned long long)r_after_flush.rdata);
 
-    std::printf("[ppc_mem] Test 6 PASSED (2-entry x 64-bit Coalescing Store Buffer CAM forwarding & speculative rollback)\n");
+    std::printf("[ppc_mem] Test 6 PASSED (4-entry x 64-bit Coalescing Store Buffer CAM forwarding & speculative rollback)\n");
 
     // =========================================================================
     // Test 7 & 8: MSR[LE] XOR 7/6/4/0 Munging, Unmunged/Munged DAR on 0x0600 vs 0x0300,
@@ -1933,7 +1933,560 @@ int main(int argc, char** argv) {
         std::printf("[ppc_mem] Test 14 (Directed regressions: S_IDLE snoop/SB deadlock & WT/CI/PTW ordering, CI stale-flag guard, BE/LE MMIO mem_be, 604e SB synonym/victim/pass-0 unpinning, 3-op D1A->D1B->D2 lockstep) PASSED!\n");
     }
 
-    std::printf("[ppc_mem] ALL 14 DIRECTED & RANDOMIZED TORTURE SUITES PASSED! (cycles=%llu, DTLB_walks=%u, L1D_hits=%u, L1D_misses=%u)\n",
+    // =========================================================================
+    // Test 15: 4-Entry Coalescing Store Buffer & 0-Stall S_IDLE Dual-Port Drain
+    //   15a: 4-slot age-ordered CAM wrap & 32-into-4 doubleword write coalescing
+    //   15b: 256+ back-to-back cache-hit stores at 1.000 IPC (0 ex_ready drops)
+    //   15c: Concurrent load-hit + S_IDLE SB drain on same/adjacent sets (RDW-hostile)
+    //   15d: Speculative wb_flush rollback with mixed committed/uncommitted 4-slot splits
+    //   15e: DMA read/write snoop coherency during active background SB drain
+    // =========================================================================
+    {
+        h.clear_inputs();
+        h.reset_dut();
+        h.dut->mode_604e = 0;
+        h.dut->msr_dr    = 0;
+        h.dut->msr_le    = 0;
+        h.dut->hid0_dce  = 1;
+        h.mem_delay_cfg  = 1;
+
+        // --- 15a-1: 4-slot age-ordered partial-byte CAM across all 4 circular sb_head alignments ---
+        const uint32_t PA_15A = 0x00180000u;
+        for (int wrap = 0; wrap < 4; wrap++) {
+            h.do_snoop(PA_15A, true);
+            h.ram_wr32(PA_15A + 0, 0x01020304u);
+            h.ram_wr32(PA_15A + 4, 0x05060708u);
+            CHECK(h.load32(PA_15A + 0).rdata == 0x01020304u, "15a-1 warm load failed");
+
+            // Advance sb_head by 1 slot on each outer iteration via a single committed store + drain
+            if (wrap > 0) {
+                h.store32(PA_15A + 8, 0xABCD0000u + uint32_t(wrap), 4, /*auto_commit=*/true);
+                h.wait_sb_empty();
+            }
+
+            // Push 4 uncommitted stores (auto_commit=false) to overlapping bytes of doubleword PA_15A:
+            //   age 0 (oldest): 8B stfd @ +0 = 0x10111213_14151617
+            //   age 1:          4B stw  @ +2 = 0x22232425          -> 0x10112223_24251617
+            //   age 2:          2B sth  @ +4 = 0x3435              -> 0x10112223_34351617
+            //   age 3 (newest): 1B stb  @ +4 = 0x44                -> 0x10112223_44351617
+            MemReq st64;
+            st64.ea = PA_15A; st64.we = true; st64.size = 8; st64.is_fp = true;
+            st64.wdata = 0x1011121314151617ULL;
+            CHECK(!h.exec_mem(st64, /*auto_commit=*/false).exc_valid, "15a-1 st64 failed");
+            h.store32(PA_15A + 2, 0x22232425u, 4, /*auto_commit=*/false);
+            h.store32(PA_15A + 4, 0x3435u,     2, /*auto_commit=*/false);
+            h.store32(PA_15A + 4, 0x44u,       1, /*auto_commit=*/false);
+
+            MemReq ld64;
+            ld64.ea = PA_15A; ld64.rd = true; ld64.size = 8; ld64.is_fp = true;
+            auto r64 = h.exec_mem(ld64);
+            CHECK(!r64.exc_valid && r64.rdata == 0x1011222344351617ULL,
+                  "15a-1 4-slot CAM mismatch at wrap=%d: got=0x%016llx",
+                  wrap, (unsigned long long)r64.rdata);
+            CHECK(h.load32(PA_15A + 0, 4).rdata == 0x10112223u &&
+                  h.load32(PA_15A + 4, 4).rdata == 0x44351617u &&
+                  h.load32(PA_15A + 3, 2).rdata == 0x2344u,
+                  "15a-1 sub-word 4-slot CAM mismatch at wrap=%d", wrap);
+
+            // Commit all 4 and verify drained M10K contents match
+            for (int c = 0; c < 4; c++) {
+                h.dut->wb_store_commit = 1; h.tick(); h.dut->wb_store_commit = 0;
+            }
+            h.wait_sb_empty();
+            CHECK(h.exec_mem(ld64).rdata == 0x1011222344351617ULL,
+                  "15a-1 post-drain mismatch at wrap=%d", wrap);
+        }
+
+        // --- 15a-2: 8-into-1 & 4-into-1 Doubleword Write Coalescing Under Continuous Same-Set Traffic ---
+        const uint32_t PA_COAL = 0x00180200u; // set 0x10
+        h.do_snoop(PA_COAL, true);
+        for (int w = 0; w < 8; w++) h.ram_wr32(PA_COAL + 4 * w, 0u);
+        CHECK(h.load32(PA_COAL).rdata == 0u, "15a-2 warm line failed");
+
+        // Phase A: Stream 20 consecutive 1-byte stb stores (+0..+19: two full 8-into-1 doublewords DW0..DW1 + DW2/pipe)
+        // at 1.000 IPC on PA_COAL! Because ex_valid=1 targets PA_COAL's set on EVERY cycle, sb_bg_drain is 0 on all
+        // 20 cycles — without 8-into-1 byte-to-doubleword coalescing, a 4-entry SB would stall at byte #7!
+        {
+            int iss = 0, ret = 0, pend_comm = 0, guard = 0;
+            while (ret < 20 || pend_comm > 0) {
+                CHECK(++guard < 200, "15a-2 continuous 20x stb coalescing timed out");
+                h.dut->wb_store_commit = (pend_comm > 0) ? 1 : 0;
+                if (pend_comm > 0) pend_comm--;
+
+                if (iss < 20) {
+                    h.dut->ex_valid = 1;
+                    h.dut->ex_ea    = PA_COAL + uint32_t(iss);
+                    h.dut->ex_we    = 1;
+                    h.dut->ex_rd    = 0;
+                    h.dut->ex_cop   = COP_WORD;
+                    h.dut->ex_size  = 1;
+                    h.dut->ex_wdata = 0xA0u + uint32_t(iss);
+                } else {
+                    h.dut->ex_valid = 0;
+                }
+                h.dut->eval();
+                h.step_downstream_bus();
+                h.dut->eval();
+
+                if (iss < 20) {
+                    CHECK(h.dut->ex_ready != 0,
+                          "15a-2 continuous same-set stb #%d dropped ex_ready (8-into-1 coalescing failed)!", iss);
+                    iss++;
+                }
+                if (h.dut->d2_resp_valid) {
+                    if (h.dut->d2_store_alloc) pend_comm++;
+                    ret++;
+                }
+                h.dut->clk = 1; h.dut->eval();
+                h.dut->clk = 0; h.dut->eval();
+                h.cycle++;
+            }
+            h.dut->wb_store_commit = 0;
+            int drain_cycs = 0;
+            while (!h.dut->sb_drain_empty) {
+                h.tick();
+                drain_cycs++;
+                CHECK(drain_cycs <= 5, "15a-2 stb background drain took too many cycles: %d", drain_cycs);
+            }
+            for (uint32_t w = 0; w < 5; w++) {
+                uint32_t b0 = 0xA0u + 4 * w;
+                uint32_t exp = (b0 << 24) | ((b0 + 1) << 16) | ((b0 + 2) << 8) | (b0 + 3);
+                CHECK(h.load32(PA_COAL + 4 * w).rdata == exp,
+                      "15a-2 coalesced byte->word %u mismatch: got=0x%llx exp=0x%08x",
+                      w, (unsigned long long)h.load32(PA_COAL + 4 * w).rdata, exp);
+            }
+        }
+
+        // Phase B: Keep ex_valid=1 continuously across 10 back-to-back halfword stores (+0..+18) on PA_COAL!
+        {
+            int iss = 0, ret = 0, pend_comm = 0;
+            int guard = 0;
+            while (ret < 10 || pend_comm > 0) {
+                CHECK(++guard < 200, "15a-2 continuous 10x sth coalescing timed out");
+                h.dut->wb_store_commit = (pend_comm > 0) ? 1 : 0;
+                if (pend_comm > 0) pend_comm--;
+
+                if (iss < 10) {
+                    h.dut->ex_valid = 1;
+                    h.dut->ex_ea    = PA_COAL + uint32_t(2 * iss);
+                    h.dut->ex_we    = 1;
+                    h.dut->ex_rd    = 0;
+                    h.dut->ex_cop   = COP_WORD;
+                    h.dut->ex_size  = 2;
+                    h.dut->ex_wdata = 0x5000u + uint32_t(iss);
+                } else {
+                    h.dut->ex_valid = 0;
+                }
+                h.dut->eval();
+                h.step_downstream_bus();
+                h.dut->eval();
+
+                if (iss < 10) {
+                    CHECK(h.dut->ex_ready != 0,
+                          "15a-2 continuous same-set sth #%d dropped ex_ready (coalescing failed)!", iss);
+                    iss++;
+                }
+                if (h.dut->d2_resp_valid) {
+                    if (h.dut->d2_store_alloc) pend_comm++;
+                    ret++;
+                }
+                h.dut->clk = 1; h.dut->eval();
+                h.dut->clk = 0; h.dut->eval();
+                h.cycle++;
+            }
+            h.dut->wb_store_commit = 0;
+            int drain_cycs = 0;
+            while (!h.dut->sb_drain_empty) {
+                h.tick();
+                drain_cycs++;
+                CHECK(drain_cycs <= 5, "15a-2 background drain took too many cycles: %d", drain_cycs);
+            }
+            for (int k = 0; k < 10; k++) {
+                CHECK(h.load32(PA_COAL + uint32_t(2 * k), 2).rdata == (0x5000u + uint32_t(k)),
+                      "15a-2 continuous 10x sth mismatch at k=%d", k);
+            }
+        }
+
+        // --- 15b: 256 Back-to-Back Cache-Hit Stores Streaming at 1.000 IPC (0 ex_ready drops!) ---
+        const uint32_t PA_STRM = 0x00190000u; // 4 KB region (128 cache lines = 1024 words)
+        for (uint32_t off = 0; off < 4096; off += 4) {
+            h.ram_wr32(PA_STRM + off, 0x11000000u + off);
+        }
+        // Warm all 128 lines into L1D
+        for (uint32_t off = 0; off < 4096; off += 32) {
+            CHECK(h.load32(PA_STRM + off).rdata == (0x11000000u + off), "15b warm failed");
+        }
+        h.wait_sb_empty();
+
+        auto run_zero_stall_store_stream = [&](int n_stores, uint8_t sz, uint32_t stride, int commit_lat) {
+            int iss = 0, ret = 0;
+            int comm_pipe[2] = {0, 0}; // supports 1-cycle or 2-cycle commit pipeline
+            uint64_t start_cyc = h.cycle;
+            uint64_t last_launch_cyc = 0;
+            int guard = 0;
+
+            while (ret < n_stores || comm_pipe[0] > 0 || comm_pipe[1] > 0) {
+                CHECK(++guard < 10000, "15b stream timed out at iss=%d ret=%d", iss, ret);
+                int commit_now = (commit_lat == 2) ? comm_pipe[1] : comm_pipe[0];
+                if (commit_lat == 2) {
+                    comm_pipe[1] = comm_pipe[0];
+                    comm_pipe[0] = 0;
+                } else {
+                    comm_pipe[0] = 0;
+                }
+                h.dut->wb_store_commit = commit_now ? 1 : 0;
+
+                if (iss < n_stores) {
+                    uint32_t off = (uint32_t(iss) * stride) & ((sz == 8) ? 0xFF8u : 0xFFCu);
+                    h.dut->ex_valid = 1;
+                    h.dut->ex_ea    = PA_STRM + off;
+                    h.dut->ex_we    = 1;
+                    h.dut->ex_rd    = 0;
+                    h.dut->ex_cop   = COP_WORD;
+                    h.dut->ex_size  = sz;
+                    h.dut->ex_is_fp = (sz == 8) ? 1 : 0;
+                    h.dut->ex_wdata = (sz == 8)
+                        ? (0x6400000000000000ULL | (uint64_t(iss) << 32) | uint64_t(0x9000u + iss))
+                        : uint64_t(0x32000000u + uint32_t(iss));
+                } else {
+                    h.dut->ex_valid = 0;
+                    h.dut->ex_is_fp = 0;
+                }
+
+                h.dut->eval();
+                h.step_downstream_bus();
+                h.dut->eval();
+
+                if (iss < n_stores) {
+                    CHECK(h.dut->ex_ready != 0,
+                          "15b 1.0-IPC violation: ex_ready dropped on store %d/%d (sz=%u stride=%u clat=%d)!",
+                          iss, n_stores, sz, stride, commit_lat);
+                    last_launch_cyc = h.cycle;
+                    iss++;
+                }
+                if (h.dut->d2_resp_valid) {
+                    CHECK(!h.dut->d2_exc_valid, "15b store faulted!");
+                    if (h.dut->d2_store_alloc) comm_pipe[0] = 1;
+                    ret++;
+                }
+
+                h.dut->clk = 1; h.dut->eval();
+                h.dut->clk = 0; h.dut->eval();
+                h.cycle++;
+            }
+            h.dut->wb_store_commit = 0;
+            h.dut->ex_is_fp        = 0;
+            uint64_t launch_span = (last_launch_cyc - start_cyc) + 1;
+            CHECK(launch_span == uint64_t(n_stores),
+                  "15b expected %d launch cycles (1.000 IPC), got %llu!",
+                  n_stores, (unsigned long long)launch_span);
+            h.wait_sb_empty();
+        };
+
+        // (1) 256 sequential 32-bit stw stores (stride 4B) @ 1.000 IPC, 0 ex_ready drops
+        run_zero_stall_store_stream(256, /*sz=*/4, /*stride=*/4, /*commit_lat=*/1);
+        for (int i = 0; i < 256; i++) {
+            CHECK(h.load32(PA_STRM + uint32_t(4 * i)).rdata == (0x32000000u + uint32_t(i)),
+                  "15b sequential stw verify failed at i=%d", i);
+        }
+        // (2) 256 sequential 64-bit stfd stores (stride 8B) @ 1.000 IPC with 2-cycle ppc604_core commit latency
+        run_zero_stall_store_stream(256, /*sz=*/8, /*stride=*/8, /*commit_lat=*/2);
+        for (int i = 0; i < 256; i++) {
+            uint32_t off = (uint32_t(i) * 8u) & 0xFF8u;
+            // Last writer to `off` when 256*8 = 2048 bytes (no wrap for i=0..255!)
+            MemReq rq; rq.ea = PA_STRM + off; rq.rd = true; rq.size = 8; rq.is_fp = true;
+            uint64_t exp = 0x6400000000000000ULL | (uint64_t(i) << 32) | uint64_t(0x9000u + i);
+            CHECK(h.exec_mem(rq).rdata == exp, "15b sequential stfd verify failed at i=%d", i);
+        }
+        // (3) 256 line-strided 32-bit stw stores (stride 32B) @ 1.000 IPC with 2-cycle commit latency
+        run_zero_stall_store_stream(256, /*sz=*/4, /*stride=*/32, /*commit_lat=*/2);
+        for (int i = 128; i < 256; i++) {
+            uint32_t off = (uint32_t(i) * 32u) & 0xFF8u;
+            CHECK(h.load32(PA_STRM + off).rdata == (0x32000000u + uint32_t(i)),
+                  "15b strided stw verify failed at i=%d", i);
+        }
+
+        // --- 15c: Concurrent Load-Hit + Background S_IDLE SB Drain on Same & Adjacent Sets (SIM_RDW_HOSTILE) ---
+        {
+            // Stream 1024 interleaved cache-hit stores & loads across 4 adjacent sets (sets 0..3 across 4 ways = 16 lines),
+            // forcing heavy same-set (RDW deferral + SB CAM forwarding + 4/4-full backpressure) AND adjacent-set
+            // (concurrent 1R+1W M10K read + background drain on exact same clock edge) collisions!
+            const uint32_t PA_RDW = 0x001A0000u;
+            uint32_t rdw_gold[16][8]; // [way*4 + set][word]
+            for (int way = 0; way < 4; way++) {
+                for (int s = 0; s < 4; s++) {
+                    uint32_t line_pa = PA_RDW + uint32_t(way) * 0x1000u + uint32_t(s) * 32u;
+                    for (int w = 0; w < 8; w++) {
+                        uint32_t v = 0x70000000u | (uint32_t(way) << 16) | (uint32_t(s) << 8) | uint32_t(w);
+                        rdw_gold[way * 4 + s][w] = v;
+                        h.ram_wr32(line_pa + 4 * w, v);
+                    }
+                    CHECK(h.load32(line_pa).rdata == rdw_gold[way * 4 + s][0], "15c warm failed");
+                }
+            }
+            h.wait_sb_empty();
+
+            // Directed Phase 1: Fill 3 committed stores into set 0 (ways 0..2), then stream 8 back-to-back loads
+            // alternating set 1 (adjacent set: drains 1 SB entry concurrently with D1A M10K read!) and set 0 (same set:
+            // defers drain and verifies neither tag_ram nor data_ram is poisoned by QNEXT_RDW_READ!).
+            for (int way = 0; way < 3; way++) {
+                uint32_t pa = PA_RDW + uint32_t(way) * 0x1000u + 0u;
+                uint32_t nv = 0xCC000000u + uint32_t(way);
+                rdw_gold[way * 4 + 0][1] = nv;
+                h.store32(pa + 4, nv, 4, /*auto_commit=*/false);
+            }
+            // Commit all 3 at consecutive edges while launching interleaved set-0 / set-1 loads at 1.0 IPC!
+            struct RdwLd { uint32_t pa; uint32_t exp; };
+            std::vector<RdwLd> ld_q;
+            size_t ld_head = 0;
+            int ld_iss = 0, comm_left = 3, guard = 0;
+            while (ld_head < 12 || comm_left > 0) {
+                CHECK(++guard < 500, "15c directed RDW stream timed out");
+                h.dut->wb_store_commit = (comm_left > 0) ? 1 : 0;
+                if (comm_left > 0) comm_left--;
+
+                uint32_t next_pa = 0, next_exp = 0;
+                if (ld_iss < 12) {
+                    int s   = (ld_iss & 1);          // alternates set 0 (same) and set 1 (adjacent)!
+                    int way = (ld_iss / 2) & 3;
+                    int wd  = (ld_iss % 3);
+                    next_pa  = PA_RDW + uint32_t(way) * 0x1000u + uint32_t(s) * 32u + uint32_t(4 * wd);
+                    next_exp = rdw_gold[way * 4 + s][wd];
+                    h.dut->ex_valid = 1;
+                    h.dut->ex_ea    = next_pa;
+                    h.dut->ex_rd    = 1;
+                    h.dut->ex_we    = 0;
+                    h.dut->ex_cop   = COP_WORD;
+                    h.dut->ex_size  = 4;
+                } else {
+                    h.dut->ex_valid = 0;
+                }
+                h.dut->eval();
+                h.step_downstream_bus();
+                h.dut->eval();
+
+                if (ld_iss < 12 && h.dut->ex_ready) {
+                    ld_q.push_back(RdwLd{next_pa, next_exp});
+                    ld_iss++;
+                }
+                if (h.dut->d2_resp_valid) {
+                    CHECK(ld_head < ld_q.size(), "15c unexpected D2 resp");
+                    CHECK(!h.dut->d2_exc_valid && h.dut->d2_rdata == ld_q[ld_head].exp,
+                          "15c RDW load #%zu (PA=0x%08x) got=0x%llx exp=0x%08x",
+                          ld_head, ld_q[ld_head].pa, (unsigned long long)h.dut->d2_rdata, ld_q[ld_head].exp);
+                    ld_head++;
+                }
+                h.dut->clk = 1; h.dut->eval();
+                h.dut->clk = 0; h.dut->eval();
+                h.cycle++;
+            }
+            h.dut->wb_store_commit = 0;
+            h.wait_sb_empty();
+
+            // Directed Phase 2: 2000-op tight pipelined store/load mix across ONLY sets 0 & 1 (50% same-set collision!)
+            struct TightOp { bool is_ld; int idx; int wd; uint32_t wv; uint32_t exp; };
+            std::vector<TightOp> tq;
+            size_t th = 0;
+            int tiss = 0, tcomm = 0;
+            guard = 0;
+            while (th < 2000 || tcomm > 0) {
+                CHECK(++guard < 40000, "15c 2000-op tight RDW torture timed out");
+                h.dut->wb_store_commit = (tcomm > 0) ? 1 : 0;
+                if (tcomm > 0) tcomm--;
+
+                bool drv = false;
+                TightOp nop{};
+                if (tiss < 2000 && (tq.size() - th) < 3) {
+                    uint32_t r = rng();
+                    int way = r & 3;
+                    int s   = (r >> 2) & 1; // ONLY set 0 and set 1!
+                    int wd  = (r >> 3) & 7;
+                    nop.is_ld = ((r >> 6) & 1u) != 0;
+                    nop.idx   = way * 4 + s;
+                    nop.wd    = wd;
+                    nop.wv    = rng();
+                    nop.exp   = rdw_gold[nop.idx][wd];
+
+                    drv = true;
+                    h.dut->ex_valid = 1;
+                    h.dut->ex_ea    = PA_RDW + uint32_t(way) * 0x1000u + uint32_t(s) * 32u + uint32_t(4 * wd);
+                    h.dut->ex_rd    = nop.is_ld ? 1 : 0;
+                    h.dut->ex_we    = nop.is_ld ? 0 : 1;
+                    h.dut->ex_cop   = COP_WORD;
+                    h.dut->ex_size  = 4;
+                    h.dut->ex_wdata = nop.wv;
+                } else {
+                    h.dut->ex_valid = 0;
+                }
+
+                h.dut->eval();
+                h.step_downstream_bus();
+                h.dut->eval();
+
+                bool acc = drv && (h.dut->ex_ready != 0);
+                if (h.dut->d2_resp_valid) {
+                    const auto& rop = tq[th];
+                    CHECK(!h.dut->d2_exc_valid, "15c tight op faulted");
+                    if (rop.is_ld) {
+                        CHECK(h.dut->d2_rdata == rop.exp,
+                              "15c tight RDW mismatch op=%zu got=0x%llx exp=0x%08x",
+                              th, (unsigned long long)h.dut->d2_rdata, rop.exp);
+                    } else if (h.dut->d2_store_alloc) {
+                        tcomm++;
+                    }
+                    th++;
+                }
+                if (acc) {
+                    if (!nop.is_ld) rdw_gold[nop.idx][nop.wd] = nop.wv;
+                    tq.push_back(nop);
+                    tiss++;
+                }
+
+                h.dut->clk = 1; h.dut->eval();
+                h.dut->clk = 0; h.dut->eval();
+                h.cycle++;
+            }
+            h.dut->wb_store_commit = 0;
+            h.wait_sb_empty();
+        }
+
+        // --- 15d: Speculative wb_flush Rollback With Mixed Committed/Uncommitted 4-Slot Splits ---
+        {
+            const uint32_t PA_FL = 0x001B4000u;
+            // Test all splits C in 0..3 committed + U = (4 - C) uncommitted on the EXACT SAME doubleword,
+            // both with normal wb_flush and simultaneous (wb_store_commit & wb_flush)!
+            for (int sim_commit_on_flush = 0; sim_commit_on_flush <= 1; sim_commit_on_flush++) {
+                for (int c_pre = 0; c_pre <= 3; c_pre++) {
+                    if (sim_commit_on_flush && c_pre == 3) continue; // keep >=1 rolled-back entry too
+                    h.do_snoop(PA_FL, true);
+                    h.ram_wr32(PA_FL + 0, 0x11223344u);
+                    h.ram_wr32(PA_FL + 4, 0x55667788u);
+                    CHECK(h.load32(PA_FL).rdata == 0x11223344u, "15d warm failed");
+
+                    // Push 4 uncommitted byte stores to bytes +0, +1, +2, +3 with ex_valid suppressing bg drain
+                    const uint8_t bvals[4] = {0xA0, 0xB1, 0xC2, 0xD3};
+                    for (int k = 0; k < 4; k++) {
+                        h.store32(PA_FL + uint32_t(k), bvals[k], 1, /*auto_commit=*/false);
+                    }
+                    // Before flush, CAM MUST forward all 4 bytes: 0xA0B1C2D3!
+                    CHECK(h.load32(PA_FL, 4).rdata == 0xA0B1C2D3u, "15d pre-flush 4-slot CAM mismatch");
+
+                    // Pulse wb_store_commit c_pre times before flush
+                    for (int c = 0; c < c_pre; c++) {
+                        h.dut->wb_store_commit = 1; h.tick(); h.dut->wb_store_commit = 0;
+                    }
+                    // Fire wb_flush (optionally with simultaneous wb_store_commit for post-store trace trap!)
+                    h.dut->wb_flush        = 1;
+                    h.dut->wb_store_commit = sim_commit_on_flush ? 1 : 0;
+                    h.tick();
+                    h.dut->wb_flush        = 0;
+                    h.dut->wb_store_commit = 0;
+                    h.wait_sb_empty();
+
+                    int c_total = c_pre + sim_commit_on_flush;
+                    const uint8_t orig[4] = {0x11, 0x22, 0x33, 0x44};
+                    uint32_t exp_w = 0;
+                    for (int k = 0; k < 4; k++) {
+                        exp_w = (exp_w << 8) | uint32_t((k < c_total) ? bvals[k] : orig[k]);
+                    }
+                    uint32_t got_w = uint32_t(h.load32(PA_FL, 4).rdata);
+                    CHECK(got_w == exp_w,
+                          "15d rollback mismatch (c_pre=%d sim_c=%d): got=0x%08x exp=0x%08x",
+                          c_pre, sim_commit_on_flush, got_w, exp_w);
+                }
+            }
+
+            // Also verify 2-slot unaligned BE sb_pair_q rollback behind 2 committed entries (slots 0..1 committed, slots 2..3 pair)!
+            h.do_snoop(PA_FL, true);
+            h.ram_wr32(PA_FL + 0,  0x01020304u);
+            h.ram_wr32(PA_FL + 4,  0x05060708u);
+            h.ram_wr32(PA_FL + 8,  0x090A0B0Cu);
+            h.ram_wr32(PA_FL + 12, 0x0D0E0F10u);
+            CHECK(h.load32(PA_FL + 0).rdata == 0x01020304u && h.load32(PA_FL + 8).rdata == 0x090A0B0Cu, "15d pair warm failed");
+
+            h.store32(PA_FL + 0,  0xAAAA1111u, 4, /*auto_commit=*/false);
+            h.store32(PA_FL + 12, 0xBBBB2222u, 4, /*auto_commit=*/false);
+            // Unaligned DW-crossing store at +6 (occupies 2 slots: +6..+7 and +8..+9)
+            h.store32(PA_FL + 6,  0xDEADCAFEu, 4, /*auto_commit=*/false);
+            CHECK(h.load32(PA_FL + 6, 4).rdata == 0xDEADCAFEu, "15d unaligned pair CAM failed");
+            // Commit first 2 stores, then wb_flush to roll back both slots of the unaligned pair!
+            h.dut->wb_store_commit = 1; h.tick();
+            h.dut->wb_store_commit = 1; h.tick();
+            h.dut->wb_store_commit = 0;
+            h.dut->wb_flush        = 1; h.tick(); h.dut->wb_flush = 0;
+            h.wait_sb_empty();
+            CHECK(h.load32(PA_FL + 0).rdata  == 0xAAAA1111u &&
+                  h.load32(PA_FL + 4).rdata  == 0x05060708u &&
+                  h.load32(PA_FL + 8).rdata  == 0x090A0B0Cu &&
+                  h.load32(PA_FL + 12).rdata == 0xBBBB2222u,
+                  "15d unaligned 2-slot pair rollback corrupted state!");
+        }
+
+        // --- 15e: DMA Snoop Coherency During Active Background S_IDLE Store-Buffer Drain ---
+        {
+            const uint32_t PA_SNP = 0x001C0000u;
+            for (int l = 0; l < 8; l++) {
+                for (int w = 0; w < 8; w++)
+                    h.ram_wr32(PA_SNP + uint32_t(l * 32 + w * 4), 0x80000000u | (uint32_t(l) << 8) | uint32_t(w));
+                CHECK(h.load32(PA_SNP + uint32_t(l * 32)).rdata == (0x80000000u | (uint32_t(l) << 8)), "15e warm failed");
+            }
+            h.wait_sb_empty();
+
+            for (int trial = 0; trial < 32; trial++) {
+                bool is_wr_snoop = (trial & 1) != 0;
+                int target_line  = trial & 7;
+                // Push 4 stores across lines (including target_line), commit all 4 so S_IDLE background drain starts,
+                // and immediately assert snoop_req on target_line mid-drain!
+                for (int k = 0; k < 4; k++) {
+                    int ln = (target_line + k) & 7;
+                    uint32_t val = 0xE5000000u | (uint32_t(trial) << 8) | uint32_t(k);
+                    h.store32(PA_SNP + uint32_t(ln * 32 + 4 * (k & 3)), val, 4, /*auto_commit=*/false);
+                }
+                // Commit 2 on consecutive cycles, then assert snoop_req while committing remaining 2!
+                h.dut->wb_store_commit = 1; h.tick();
+                h.dut->wb_store_commit = 1; h.tick();
+                h.dut->snoop_req       = 1;
+                h.dut->snoop_we        = is_wr_snoop ? 1 : 0;
+                h.dut->snoop_addr      = (PA_SNP + uint32_t(target_line * 32)) >> 5;
+                int comm_rem = 2, guard = 0;
+                while (true) {
+                    h.dut->wb_store_commit = (comm_rem > 0) ? 1 : 0;
+                    if (comm_rem > 0) comm_rem--;
+                    h.dut->eval();
+                    h.step_downstream_bus();
+                    h.dut->eval();
+                    bool acked = h.dut->snoop_ack != 0;
+                    h.dut->clk = 1; h.dut->eval();
+                    h.dut->clk = 0; h.dut->eval();
+                    h.cycle++;
+                    if (acked) break;
+                    CHECK(++guard < 500, "15e mid-drain snoop timed out at trial=%d", trial);
+                }
+                h.dut->wb_store_commit = 0;
+                h.dut->snoop_req       = 0;
+                h.dut->snoop_we        = 0;
+                h.dut->snoop_addr      = 0;
+
+                // At snoop_ack, ALL 4 committed stores (especially target_line word 0!) MUST be visible in RAM!
+                uint32_t exp_t0 = 0xE5000000u | (uint32_t(trial) << 8) | 0u;
+                CHECK(h.ram_rd32(PA_SNP + uint32_t(target_line * 32)) == exp_t0,
+                      "15e mid-drain snoop missed committed store at trial=%d: ram=0x%08x exp=0x%08x",
+                      trial, h.ram_rd32(PA_SNP + uint32_t(target_line * 32)), exp_t0);
+                if (is_wr_snoop) {
+                    // External DMA overwrites target_line in RAM; subsequent L1D load MUST miss & fetch new DMA word!
+                    uint32_t dma_val = 0xD0A00000u | uint32_t(trial);
+                    h.ram_wr32(PA_SNP + uint32_t(target_line * 32), dma_val);
+                    CHECK(h.load32(PA_SNP + uint32_t(target_line * 32)).rdata == dma_val,
+                          "15e write snoop failed to invalidate L1D during drain at trial=%d", trial);
+                }
+                h.wait_sb_empty();
+            }
+        }
+
+        std::printf("[ppc_mem] Test 15 (4-entry SB coalescing, 256+ 1.000-IPC 0-stall store streams, RDW-hostile concurrent load+drain, mixed 4-slot wb_flush rollback, mid-drain DMA snoops) PASSED!\n");
+    }
+
+    std::printf("[ppc_mem] ALL 15 DIRECTED & RANDOMIZED TORTURE SUITES PASSED! (cycles=%llu, DTLB_walks=%u, L1D_hits=%u, L1D_misses=%u)\n",
                 (unsigned long long)h.cycle, h.pmu_dtlb_misses, h.pmu_l1d_hits, h.pmu_l1d_misses);
     return 0;
 }

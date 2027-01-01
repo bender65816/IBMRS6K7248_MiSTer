@@ -1,0 +1,10 @@
+obj_dir/
+obj_dir_dsp/
+build/
+*.o
+*.elf
+*.bin
+*.rom
+*.log
+*.vcd
+*.fst
