@@ -153,7 +153,7 @@ module ppc604_dcache_vipt #(
 	localparam int WAYS     = 4;
 	localparam int SETS     = 256;        // 256 sets in 604e (32 KB), 128 sets in 604 (16 KB)
 	localparam int TAG_W    = 22;         // {valid, dirty, rpn[19:0]}
-	localparam int SB_SLOTS = 4;
+	localparam int SB_SLOTS = 2;
 
 	typedef struct packed {
 		logic        valid;
@@ -380,7 +380,7 @@ module ppc604_dcache_vipt #(
 	logic [7:0]            d2_st_dw_be_q;
 	logic [SB_SLOTS-1:0]   d2_sb_pa_hit_q;
 	logic [7:0]            d2_sb_any_byte_q;
-	(* maxfan = 12 *) logic [1:0] d2_sb_sel_slot_q [0:7];
+	(* maxfan = 12 *) logic d2_sb_sel_slot_q [0:7];
 	logic                  d2_resv_match_q;
 	logic                  d2_is_stwcx_q;
 	logic                  d2_is_lwarx_q;
@@ -435,7 +435,7 @@ module ppc604_dcache_vipt #(
 	logic                  p0_st_wt_q;
 	logic [7:0]            p0_st_be_q;
 
-	// 4-Entry x 64-Bit Coalescing Store Buffer (reset-gated valid/commit/ptrs; reset-free addr/BE/data!)
+	// 2-Entry x 64-Bit Coalescing Store Buffer (reset-gated valid/commit/ptrs; reset-free addr/BE/data!)
 	logic [SB_SLOTS-1:0]   sb_valid_q;
 	logic [SB_SLOTS-1:0]   sb_comm_q;
 	logic [SB_SLOTS-1:0]   sb_pair_q;        // 1 on pass-0 of a 2-entry unaligned BE store pair (commits together)
@@ -448,16 +448,16 @@ module ppc604_dcache_vipt #(
 	logic [63:0]           sb_data_q  [0:SB_SLOTS-1];
 	logic [SB_SLOTS-1:0]   sb_way_valid_q;
 	logic [SB_SLOTS-1:0]   sb_slot_bg_ok_q;  // Registered (sb_valid_q & sb_comm_q & ~sb_unc_q & sb_way_valid_q)
-	(* maxfan = 32 *) logic [1:0] sb_head;          // Next entry to drain
-	(* maxfan = 32 *) logic [1:0] sb_head_w_q;      // Replicated copy for M10K write port & FSM shared mux
+	(* maxfan = 32 *) logic sb_head;                // Next entry to drain
+	(* maxfan = 32 *) logic sb_head_w_q;            // Replicated copy for M10K write port & FSM shared mux
 	(* dont_merge, maxfan = 16 *) logic [1:0] sb_head_set2_q;   // Pre-muxed sb_set_q[sb_head][1:0] for D1A/D1B load guard
 	(* dont_merge *) logic [1:0] sb_head_ex_set2_q; // Co-located sb_set_q[sb_head][1:0] for EX RDW guard
 	(* maxfan = 16 *) logic [1:0] sb_head_way_q;    // Pre-muxed sb_way_q[sb_head] for S_FSM_WR fallback
 	(* maxfan = 16 *) logic [WAYS-1:0] sb_head_way_oh_q; // Pre-decoded one-hot way for 1-LUT6 M10K write enable
-	(* maxfan = 16 *) logic [1:0] sb_commit_ptr;    // Next speculative entry awaiting wb_store_commit
-	(* maxfan = 32 *) logic [1:0] sb_tail;          // Next free slot to allocate
-	(* maxfan = 32 *) logic [2:0] sb_count;
-	(* maxfan = 32 *) logic [2:0] sb_comm_cnt_q;    // Registered committed-entry count
+	(* maxfan = 16 *) logic sb_commit_ptr;          // Next speculative entry awaiting wb_store_commit
+	(* maxfan = 32 *) logic sb_tail;                // Next free slot to allocate
+	(* maxfan = 32 *) logic [1:0] sb_count;
+	(* maxfan = 32 *) logic [1:0] sb_comm_cnt_q;    // Registered committed-entry count
 	(* maxfan = 32 *) logic       sb_has_comm_q;    // Registered (sb_comm_cnt_q != 0)
 
 	// lwarx / stwcx. 32-byte physical reservation granule
@@ -587,18 +587,18 @@ module ppc604_dcache_vipt #(
 	// =========================================================================
 	// Store Buffer Status & Age-Ordered Per-Byte CAM Forwarding
 	// =========================================================================
-	logic [2:0]            sb_comm_count;
+	logic [1:0]            sb_comm_count;
 
 	always_comb begin
-		sb_comm_count = 3'd0;
+		sb_comm_count = 2'd0;
 		for (int i = 0; i < SB_SLOTS; i++) begin
 			if (sb_valid_q[i] && sb_comm_q[i])
-				sb_comm_count = sb_comm_count + 3'd1;
+				sb_comm_count = sb_comm_count + 2'd1;
 		end
 	end
 
 	assign dcache_ready   = ~state[B_SWEEP] & ~dcfi_pend_q;
-	assign sb_drain_empty = (sb_count == 3'd0) & ~pf_pend_q & state[B_IDLE];
+	assign sb_drain_empty = (sb_count == 2'd0) & ~pf_pend_q & state[B_IDLE];
 
 	// =========================================================================
 	// D1A Stage Combinational Precompute (100% FF-driven from d1a_op_q; ZERO MMU/M10K logic!)
@@ -825,8 +825,6 @@ module ppc604_dcache_vipt #(
 	wire                   d1a_sb_idx_hit_c =
 		(sb_valid_q[0] & (sb_pa_dw_q[0][8:0] == d1a_op_q.ea[11:3])) |
 		(sb_valid_q[1] & (sb_pa_dw_q[1][8:0] == d1a_op_q.ea[11:3])) |
-		(sb_valid_q[2] & (sb_pa_dw_q[2][8:0] == d1a_op_q.ea[11:3])) |
-		(sb_valid_q[3] & (sb_pa_dw_q[3][8:0] == d1a_op_q.ea[11:3])) |
 		(d1b_valid_q & ((d1b_op_q.cop != COP_WORD) |
 		                (d1b_op_q.we & ((d1b_cam_ea_lo_q == d1a_op_q.ea[11:3]) | d1b_pass2_q | d1b_cross_dw_q)))) |
 		(d2_valid_q  & ((d2_op_q.cop != COP_WORD) |
@@ -1037,8 +1035,8 @@ module ppc604_dcache_vipt #(
 	wire d2_is_lwarx      = d2_is_lwarx_q;
 	wire d2_stwcx_cond_ok = resv_valid_q & d2_resv_match_q;
 	wire d2_do_store      = d2_is_word & d2_op_q.we & (~d2_is_stwcx | d2_stwcx_cond_ok);
-	// 1-LUT6 4-entry Store Buffer free-space check (1 slot needed on single pass, 2 slots on pass 2)
-	wire sb_has_space     = ~sb_count[2] & ~(d2_pass2_q & sb_count[1] & sb_count[0]);
+	// 1-LUT6 2-entry Store Buffer free-space check (1 slot needed on single pass, 2 slots on pass 2)
+	wire sb_has_space     = ~sb_count[1] & ~(d2_pass2_q & sb_count[0]);
 
 	// Irreversible non-SB operations wait until WB has no older unretired faultable instruction (registered in D1->D2!)
 	wire d2_needs_non_spec = d2_non_spec_q;
@@ -1181,7 +1179,9 @@ module ppc604_dcache_vipt #(
 	// 3-LUT 0-Stall S_IDLE Dual-Port M10K Background Drain with Silicon RDW & In-Flight Load Guard:
 	// Conservative 3-bit set-modulo match (set[2:0]) guarantees 0 M10K RDW collisions and 0 premature D1A/D1B pops
 	// in a single LUT6 per stage while allowing 1.000-IPC background drain across sequential/strided cache lines!
-	wire coal_hold_head = wb_store_commit & (sb_commit_ptr == (sb_head + 2'd1)) & sb_coal_prev_ok_q[sb_commit_ptr];
+	wire coal_hold_head = wb_store_commit & (sb_commit_ptr != sb_head) &
+	                      sb_valid_q[sb_commit_ptr] & ~sb_comm_q[sb_commit_ptr] &
+	                      sb_coal_prev_ok_q[sb_commit_ptr];
 	wire ex_rdw_haz_c  = ex_is_mem_ff &              (ex_ea[6:5]     == sb_head_ex_set2_q);
 	wire d1a_ld_haz_c  = d1a_valid_q & d1a_op_q.rd & (d1a_haz_set2_q == sb_head_set2_q);
 	wire d1b_ld_haz_c  = d1b_valid_q & d1b_op_q.rd & (d1b_haz_set2_q == sb_head_set2_q);
@@ -1194,8 +1194,8 @@ module ppc604_dcache_vipt #(
 	wire sb_bg_drain =
 		sb_bg_ready_c & ~wb_flush & ~ex_rdw_haz_c & ~d1a_ld_haz_c & ~d1b_ld_haz_c & ~d2_ld_head_c;
 
-	// Pause EX admission only on FSM busy, snoop/PTW/DCFI, D2 stall, committed miss/CI entry, or 4/4-full SB backpressure
-	wire sb_full_backpressure = sb_has_comm_q & (sb_count[2] | (d2_valid_q & d2_pass2_q & sb_count[1] & sb_count[0]));
+	// Pause EX admission only on FSM busy, snoop/PTW/DCFI, D2 stall, committed miss/CI entry, or 2/2-full SB backpressure
+	wire sb_full_backpressure = sb_has_comm_q & (sb_count[1] | (d2_valid_q & d2_pass2_q & sb_count[0]));
 	wire urgent_bg_fast       = snoop_req | ptw_req | hid0_dcfi | dcfi_pend_q | sb_full_backpressure;
 	wire urgent_bg            = urgent_bg_fast | sb_any_other_comm;
 
@@ -1521,41 +1521,39 @@ module ppc604_dcache_vipt #(
 	// Balanced 4-LUT6 D1B->D2 4-Entry Store Buffer CAM Precompute & 2-LUT Commit Coalescer
 	// =========================================================================
 	logic                  will_commit_c;
-	logic [1:0]            coal_cptr_c;
-	logic [1:0]            coal_prev_c;
+	logic                  coal_cptr_c;
+	logic                  coal_prev_c;
 	logic                  coal_ptr_ok_c;
 	logic [SB_SLOTS-1:0]   slot_coal_rdy_c;
 	logic [SB_SLOTS-1:0]   sb_slot_way_inv_c;
 	logic coal_bwd_c;
 	logic [SB_SLOTS-1:0] coal_bwd_slot_c;
-	logic [1:0] sb_eff_tail_c;
+	logic sb_eff_tail_c;
 
 	always_comb begin
 		will_commit_c = wb_store_commit & sb_valid_q[sb_commit_ptr] & ~sb_comm_q[sb_commit_ptr];
 		coal_cptr_c   = sb_commit_ptr;
-		coal_prev_c   = sb_commit_ptr - 2'd1;
-		coal_ptr_ok_c = (sb_commit_ptr != sb_head) & ((sb_commit_ptr + 2'd1) == sb_tail);
+		coal_prev_c   = ~sb_commit_ptr;
+		coal_ptr_ok_c = will_commit_c & (sb_commit_ptr != sb_head);
 		for (int i = 0; i < SB_SLOTS; i++) begin
-			slot_coal_rdy_c[i]   = sb_coal_prev_ok_q[i] & sb_way_valid_q[i] & sb_way_valid_q[2'(i) - 2'd1];
+			slot_coal_rdy_c[i]   = sb_coal_prev_ok_q[i] & sb_way_valid_q[i] & sb_way_valid_q[1 - i];
 			sb_slot_way_inv_c[i] = sb_valid_q[i] &
 			                       ((snoop_req & snoop_we & (sb_pa_dw_q[i][28:2] == snoop_addr)) |
 			                        (tag_inv_or_repl & (sb_set_q[i] == tag_waddr) & tag_we[sb_way_q[i]]));
 		end
-		coal_bwd_c    = state[B_IDLE] & ~wb_flush & wb_store_commit & coal_ptr_ok_c &
+		coal_bwd_c    = state[B_IDLE] & ~wb_flush & coal_ptr_ok_c &
 		                ~(d1b_valid_q & d1b_op_q.rd) & ~(d2_valid_q & d2_op_q.rd) &
 		                slot_coal_rdy_c[sb_commit_ptr];
 		for (int i = 0; i < SB_SLOTS; i++)
-			coal_bwd_slot_c[i] = coal_bwd_c & (coal_prev_c == 2'(i));
+			coal_bwd_slot_c[i] = coal_bwd_c & (coal_prev_c == (i != 0));
 		sb_eff_tail_c = coal_bwd_c ? sb_commit_ptr : sb_tail;
 	end
 
-	function automatic logic [1:0] enc_newest_slot(input logic [1:0] head, input logic [3:0] h);
-		unique case (head)
-			2'd0: enc_newest_slot = h[3] ? 2'd3 : h[2] ? 2'd2 : h[1] ? 2'd1 : 2'd0;
-			2'd1: enc_newest_slot = h[0] ? 2'd0 : h[3] ? 2'd3 : h[2] ? 2'd2 : 2'd1;
-			2'd2: enc_newest_slot = h[1] ? 2'd1 : h[0] ? 2'd0 : h[3] ? 2'd3 : 2'd2;
-			2'd3: enc_newest_slot = h[2] ? 2'd2 : h[1] ? 2'd1 : h[0] ? 2'd0 : 2'd3;
-		endcase
+	function automatic logic enc_newest_slot(input logic head, input logic [1:0] h);
+		if (head)
+			enc_newest_slot = h[0] ? 1'b0 : 1'b1;
+		else
+			enc_newest_slot = h[1] ? 1'b1 : 1'b0;
 	endfunction
 
 	wire [28:0]            d1b_pa_dw_cam_c = {d1b_mmu_rpn_q, d1b_cam_ea_lo_q};
@@ -1578,19 +1576,17 @@ module ppc604_dcache_vipt #(
 			assign cam_eq_sb_hi_c[gw]  = sb_valid_q[gw] & (sb_pa_dw_q[gw][28:14] == d1b_pa_dw_cam_c[28:14]);
 			assign cam_eq_sb_lo_c[gw]  = ~d1b_ci_cam_c & (sb_pa_dw_q[gw][13:0]  == d1b_pa_dw_cam_c[13:0]);
 			assign cam_base_pa_c[gw]   = cam_eq_sb_hi_c[gw] & cam_eq_sb_lo_c[gw];
-			assign push_tgt_slot_c[gw] = coal_bwd_c
-			                             ? ((2'(gw) == sb_commit_ptr) | (d2_pass2_q & (2'(gw) == (sb_commit_ptr + 2'd1))))
-			                             : ((2'(gw) == sb_tail)       | (d2_pass2_q & (2'(gw) == (sb_tail       + 2'd1))));
-			assign push_p0_slot_c[gw]  = d2_pass2_q & (coal_bwd_c ? (2'(gw) == sb_commit_ptr) : (2'(gw) == sb_tail));
+			assign push_tgt_slot_c[gw] = d2_pass2_q | (coal_bwd_c ? ((gw != 0) == sb_commit_ptr) : ((gw != 0) == sb_tail));
+			assign push_p0_slot_c[gw]  = d2_pass2_q & (coal_bwd_c ? ((gw != 0) == sb_commit_ptr) : ((gw != 0) == sb_tail));
 			// Whenever a load sits in D1B (d1b_valid_q & d1b_op_q.rd), coal_bwd_c == 0, severing sb_commit_ptr from byte CAM!
-			assign cam_ld_p0_w[gw]     = d2_store_push_idle_c & d2_pass2_q & (2'(gw) == sb_tail);
-			assign cam_ld_d2_w[gw]     = d2_store_push_idle_c & (2'(gw) == (d2_pass2_q ? (sb_tail + 2'd1) : sb_tail));
+			assign cam_ld_p0_w[gw]     = d2_store_push_idle_c & d2_pass2_q & ((gw != 0) == sb_tail);
+			assign cam_ld_d2_w[gw]     = d2_store_push_idle_c & ((gw != 0) == (d2_pass2_q ? ~sb_tail : sb_tail));
 		end
 	endgenerate
 	logic [SB_SLOTS-1:0]   d1b_sb_pa_hit_nxt;
 	logic [7:0][SB_SLOTS-1:0] d1b_sb_byte_hit_nxt;
 	logic [7:0]            d1b_sb_any_byte_nxt;
-	logic [1:0]            d1b_sb_sel_slot_nxt [0:7];
+	logic                  d1b_sb_sel_slot_nxt [0:7];
 
 	always_comb begin
 		for (int i = 0; i < SB_SLOTS; i++) begin
@@ -1600,7 +1596,7 @@ module ppc604_dcache_vipt #(
 
 			d1b_sb_pa_hit_nxt[i] = slot_push_v
 			                       ? (slot_push_p0 ? (cam_eq_p0_hi_c & cam_eq_p0_lo_c) : (cam_eq_d2_hi_c & cam_eq_d2_lo_c))
-			                       : (cam_base_pa_c[i] & ~(coal_bwd_c & (2'(i) == coal_cptr_c)));
+			                       : (cam_base_pa_c[i] & ~(coal_bwd_c & ((i != 0) == coal_cptr_c)));
 			for (int b = 0; b < 8; b++) begin
 				d1b_sb_byte_hit_nxt[b][i] = cam_ld_p0_w[i]
 				                            ? cam_push_p0_be_c[b]
@@ -1634,9 +1630,9 @@ module ppc604_dcache_vipt #(
 	                        (d1a_we_d2_gate_c & (~d2_valid_q | d2_ret_h1));
 	wire d1a_we_h0        = d1a_we_fast_c | (state[B_IDLE] & d2_step_p2_h0) |
 	                        (d1a_we_d2_gate_c & (~d2_valid_q | d2_ret_h0));
-	wire [1:0] sb_head_nxt_c = (sb_bg_drain | do_pop_fsm_c) ? (sb_head + 2'd1) : sb_head;
+	wire sb_head_nxt_c = (sb_bg_drain | do_pop_fsm_c) ? ~sb_head : sb_head;
 	wire sb_new_comm_c =
-		(sb_comm_cnt_q[2] | sb_comm_cnt_q[1]) | (will_commit_c & (wb_flush | ~coal_bwd_c));
+		sb_comm_cnt_q[1] | (will_commit_c & (wb_flush | ~coal_bwd_c));
 	assign d1b_way_dw_ce[0] = d2_eff_hit_fast ? d1b_step_h1 : d1b_step_h0;
 	assign d1b_way_dw_ce[1] = d2_eff_hit_fast ? d1b_step_h1 : d1b_step_h0;
 	generate
@@ -1644,7 +1640,7 @@ module ppc604_dcache_vipt #(
 			assign sb_push_slot[gw] = ~reset & d2_store_push_ok & push_tgt_slot_c[gw];
 			for (gb = 0; gb < 8; gb++) begin : g_sb_bce
 				assign sb_byte_ce[gw][gb] = sb_push_slot[gw] |
-				                            (coal_bwd_slot_c[gw] & sb_be_q[2'(gw) + 2'd1][gb]);
+				                            (coal_bwd_slot_c[gw] & sb_be_q[1 - gw][gb]);
 			end
 		end
 		for (gw = 0; gw < WAYS; gw++) begin : g_step_en
@@ -1803,8 +1799,8 @@ module ppc604_dcache_vipt #(
 
 		// Registered D2 SB PA-hit & pre-encoded newest-slot select (severs priority encoder from D2 load mux!)
 		for (int i = 0; i < SB_SLOTS; i++) begin
-			if ((do_pop_c & (sb_head == 2'(i))) |
-			    (coal_bwd_c & ~d2_store_push_idle_c & (coal_cptr_c == 2'(i)))) begin
+			if ((do_pop_c & (sb_head == (i != 0))) |
+			    (coal_bwd_c & ~d2_store_push_idle_c & (coal_cptr_c == (i != 0)))) begin
 				d2_sb_pa_hit_q[i] <= 1'b0;
 			end else if (d1b_step_to_d2) begin
 				d2_sb_pa_hit_q[i] <= d1b_sb_pa_hit_nxt[i];
@@ -1822,27 +1818,23 @@ module ppc604_dcache_vipt #(
 				d2_sb_sel_slot_q[b] <= d1b_sb_sel_slot_nxt[b];
 		end
 
-		// Reset-free 4-entry Coalescing Store Buffer data (single 6-input LUT6/bit!), address, BE, and pinning metadata
+		// Reset-free 2-entry Coalescing Store Buffer data (single 6-input LUT6/bit!), address, BE, and pinning metadata
 		for (int i = 0; i < SB_SLOTS; i++) begin
-			automatic logic [1:0] im1, ip1;
-			im1 = 2'(i) - 2'd1;
-			ip1 = 2'(i) + 2'd1;
-
 			for (int b = 0; b < 8; b++) begin
 				// 3-input 2:1 mux + LABCEN packs 2 bits per Cyclone V ALM (5/8 ALM inputs)!
 				if (sb_byte_ce[i][b])
-					sb_data_q[i][8*b +: 8] <= sb_push_slot[i] ? d2_st_dw_data[8*b +: 8] : sb_data_q[ip1][8*b +: 8];
+					sb_data_q[i][8*b +: 8] <= sb_push_slot[i] ? d2_st_dw_data[8*b +: 8] : sb_data_q[1 - i][8*b +: 8];
 			end
 
 			if (sb_push_slot[i]) begin
 				automatic logic use_p0_v, cur_unc_v;
-				use_p0_v             = (2'(i) == sb_eff_tail_c) & d2_pass2_q;
+				use_p0_v             = ((i != 0) == sb_eff_tail_c) & d2_pass2_q;
 				cur_unc_v            = d2_wimg_hi_q[2] | d2_wimg_hi_q[3] | ~d2_dce_q | (d2_dlock_q & ~d2_eff_hit);
 				sb_pair_q[i]         <= use_p0_v;
 				sb_unc_q[i]          <= use_p0_v ? (p0_st_ci_q | p0_st_wt_q | ~d2_dce_q) : cur_unc_v;
-				sb_coal_prev_ok_q[i] <= ~d2_pass2_q & ~cur_unc_v & d2_sb_pa_hit_q[im1] &
-				                        ~sb_unc_q[im1] & (sb_set_q[im1] == d2_set_idx_q) &
-				                        (sb_way_q[im1] == d2_eff_way);
+				sb_coal_prev_ok_q[i] <= ~d2_pass2_q & ~cur_unc_v & d2_sb_pa_hit_q[1 - i] &
+				                        ~sb_unc_q[1 - i] & (sb_set_q[1 - i] == d2_set_idx_q) &
+				                        (sb_way_q[1 - i] == d2_eff_way);
 				sb_pa_dw_q[i]        <= use_p0_v ? p0_st_pa_dw_q : d2_pa_dw;
 				sb_set_q[i]          <= use_p0_v ? p0_st_set_q   : d2_set_idx_q;
 				sb_way_q[i]          <= use_p0_v ? p0_st_way_q   : d2_eff_way;
@@ -1851,7 +1843,7 @@ module ppc604_dcache_vipt #(
 				                                 : (d2_eff_hit & d2_dce_q & ~d2_wimg_hi_q[2] & ~snoop_hit_d2_c);
 			end else begin
 				if (coal_bwd_slot_c[i])
-					sb_be_q[i] <= sb_be_q[i] | sb_be_q[ip1];
+					sb_be_q[i] <= sb_be_q[i] | sb_be_q[1 - i];
 
 				if (sb_slot_way_inv_c[i])
 					sb_way_valid_q[i] <= 1'b0;
@@ -2229,19 +2221,19 @@ module ppc604_dcache_vipt #(
 			d2_exc_valid_q      <= 1'b0;
 			d2_exc_align_q      <= 1'b0;
 			d2_resolved_q       <= 1'b0;
-			sb_valid_q          <= 4'b0000;
-			sb_comm_q           <= 4'b0000;
-			sb_slot_bg_ok_q     <= 4'b0000;
-			sb_head             <= 2'd0;
-			sb_head_w_q         <= 2'd0;
+			sb_valid_q          <= 2'b00;
+			sb_comm_q           <= 2'b00;
+			sb_slot_bg_ok_q     <= 2'b00;
+			sb_head             <= 1'b0;
+			sb_head_w_q         <= 1'b0;
 			sb_head_set2_q      <= 2'd0;
 			sb_head_ex_set2_q   <= 2'd0;
 			sb_head_way_q       <= 2'd0;
 			sb_head_way_oh_q    <= 4'b0000;
-			sb_commit_ptr       <= 2'd0;
-			sb_tail             <= 2'd0;
-			sb_count            <= 3'd0;
-			sb_comm_cnt_q       <= 3'd0;
+			sb_commit_ptr       <= 1'b0;
+			sb_tail             <= 1'b0;
+			sb_count            <= 2'd0;
+			sb_comm_cnt_q       <= 2'd0;
 			sb_has_comm_q       <= 1'b0;
 			resv_valid_q        <= 1'b0;
 			pf_pend_q           <= 1'b0;
@@ -2299,38 +2291,38 @@ module ppc604_dcache_vipt #(
 				fsm_sb_merge_beat_q <= 1'b0;
 
 			// -----------------------------------------------------------------
-			// 4-Entry Coalescing Store Buffer Pointer, Count & Flush Control
+			// 2-Entry Coalescing Store Buffer Pointer, Count & Flush Control
 			// (Supports concurrent S_IDLE background drain + 1-LUT6 commit coalescing + D2 push!)
 			// -----------------------------------------------------------------
 			begin : sb_seq_blk
 				automatic logic                do_push_any;
-				automatic logic [1:0]          next_tail, next_cptr, nxt_way_v;
-				automatic logic [2:0]          next_cnt, next_ccnt, kept_cnt, commit_inc, push_inc;
+				automatic logic                next_tail, next_cptr;
+				automatic logic [1:0]          nxt_way_v;
+				automatic logic [1:0]          next_cnt, next_ccnt, kept_cnt, commit_inc, push_inc;
 				automatic logic [SB_SLOTS-1:0] kept_vec;
 				automatic logic                is_kept, will_commit;
 
 				do_push_any = d2_store_push_ok;
-				push_inc    = do_push_any ? (d2_pass2_q ? 3'd2 : 3'd1) : 3'd0;
+				push_inc    = do_push_any ? (d2_pass2_q ? 2'd2 : 2'd1) : 2'd0;
 				will_commit = will_commit_c;
-				commit_inc  = will_commit ? (sb_pair_q[sb_commit_ptr] ? 3'd2 : 3'd1) : 3'd0;
+				commit_inc  = will_commit ? (sb_pair_q[sb_commit_ptr] ? 2'd2 : 2'd1) : 2'd0;
 
 				if (do_pop_fsm_c & d2_valid_q & d2_op_q.rd & d2_sb_pa_hit_q[sb_head] & ~d2_resolved_q)
 					d2_data_stale_q <= 1'b1;
 
 				next_cptr = (will_commit & ~coal_bwd_c)
-				            ? (sb_commit_ptr + (sb_pair_q[sb_commit_ptr] ? 2'd2 : 2'd1))
+				            ? (sb_pair_q[sb_commit_ptr] ? sb_commit_ptr : ~sb_commit_ptr)
 				            : sb_commit_ptr;
 
 				for (int i = 0; i < SB_SLOTS; i++) begin
-					is_kept = sb_valid_q[i] & ~(do_pop_c & (2'(i) == sb_head)) &
+					is_kept = sb_valid_q[i] & ~(do_pop_c & ((i != 0) == sb_head)) &
 					          (sb_comm_q[i] |
-					           (will_commit & ((2'(i) == sb_commit_ptr) |
-					                           (sb_pair_q[sb_commit_ptr] & (2'(i) == (sb_commit_ptr + 2'd1))))));
+					           (will_commit & (((i != 0) == sb_commit_ptr) | sb_pair_q[sb_commit_ptr])));
 					kept_vec[i]        = is_kept;
-					sb_slot_bg_ok_q[i] <= ~sb_push_slot[i] & is_kept & ~(coal_bwd_c & (2'(i) == coal_cptr_c)) &
+					sb_slot_bg_ok_q[i] <= ~sb_push_slot[i] & is_kept & ~(coal_bwd_c & ((i != 0) == coal_cptr_c)) &
 					                      ~sb_unc_q[i] & sb_way_valid_q[i] & ~sb_slot_way_inv_c[i];
 				end
-				kept_cnt = {2'd0, kept_vec[0]} + {2'd0, kept_vec[1]} + {2'd0, kept_vec[2]} + {2'd0, kept_vec[3]};
+				kept_cnt = {1'b0, kept_vec[0]} + {1'b0, kept_vec[1]};
 
 				if (wb_flush) begin
 					sb_valid_q <= kept_vec;
@@ -2349,25 +2341,25 @@ module ppc604_dcache_vipt #(
 					end else if (will_commit) begin
 						sb_comm_q[sb_commit_ptr] <= 1'b1;
 						if (sb_pair_q[sb_commit_ptr])
-							sb_comm_q[sb_commit_ptr + 2'd1] <= 1'b1;
+							sb_comm_q[~sb_commit_ptr] <= 1'b1;
 					end
 					for (int i = 0; i < SB_SLOTS; i++) begin
-						if (do_push_any & ((2'(i) == sb_eff_tail_c) | (d2_pass2_q & (2'(i) == (sb_eff_tail_c + 2'd1))))) begin
+						if (do_push_any & (((i != 0) == sb_eff_tail_c) | d2_pass2_q)) begin
 							sb_valid_q[i] <= 1'b1;
 							sb_comm_q[i]  <= 1'b0;
 						end
 					end
 
-					next_tail = sb_eff_tail_c + (do_push_any ? (d2_pass2_q ? 2'd2 : 2'd1) : 2'd0);
-					next_cnt  = sb_count      + push_inc   - {2'd0, do_pop_c} - {2'd0, coal_bwd_c};
-					next_ccnt = sb_comm_cnt_q + commit_inc - {2'd0, do_pop_c} - {2'd0, coal_bwd_c};
+					next_tail = do_push_any ? (d2_pass2_q ? sb_eff_tail_c : ~sb_eff_tail_c) : sb_eff_tail_c;
+					next_cnt  = sb_count      + push_inc   - {1'b0, do_pop_c} - {1'b0, coal_bwd_c};
+					next_ccnt = sb_comm_cnt_q + commit_inc - {1'b0, do_pop_c} - {1'b0, coal_bwd_c};
 				end
 
-				nxt_way_v         = do_pop_c ? sb_way_q[sb_head + 2'd1] : sb_way_q[sb_head];
+				nxt_way_v         = do_pop_c ? sb_way_q[~sb_head] : sb_way_q[sb_head];
 				sb_head           <= sb_head_nxt_c;
 				sb_head_w_q       <= sb_head_nxt_c;
-				sb_head_set2_q    <= do_pop_c ? sb_set_q[sb_head + 2'd1][1:0] : sb_set_q[sb_head][1:0];
-				sb_head_ex_set2_q <= do_pop_c ? sb_set_q[sb_head + 2'd1][1:0] : sb_set_q[sb_head][1:0];
+				sb_head_set2_q    <= do_pop_c ? sb_set_q[~sb_head][1:0] : sb_set_q[sb_head][1:0];
+				sb_head_ex_set2_q <= do_pop_c ? sb_set_q[~sb_head][1:0] : sb_set_q[sb_head][1:0];
 				sb_head_way_q     <= nxt_way_v;
 				sb_head_way_oh_q  <= (4'b0001 << nxt_way_v);
 				sb_tail          <= next_tail;
@@ -2568,7 +2560,7 @@ module ppc604_dcache_vipt #(
 					end else if (ptw_req & ~sb_has_comm_q & ~wb_store_commit) begin
 						fsm_snoop_set2_q <= mode_604e;
 						state            <= S_PTW_LOOK;
-					end else if ((hid0_dcfi | dcfi_pend_q) & (sb_count == 3'd0) &
+					end else if ((hid0_dcfi | dcfi_pend_q) & (sb_count == 2'd0) &
 					             ~d2_valid_q & ~d1b_valid_q & ~d1a_valid_q & (saved_cnt_q == 2'd0)) begin
 						dcfi_pend_q <= 1'b0;
 						state       <= S_SWEEP;
@@ -3024,10 +3016,9 @@ module ppc604_dcache_vipt #(
 	wire d1a_op_we_c = (state[B_D1_RELAUNCH] & d2_valid_q) | (state[B_IDLE] & d1a_op_load_idle_c);
 	req_op_t dbg_d1a_op_ref_q;
 	req_op_t dbg_saved_ref_q [0:1];
-	logic [2:0] dbg_sb_valid_popcnt;
+	logic [1:0] dbg_sb_valid_popcnt;
 	always_comb begin
-		dbg_sb_valid_popcnt = {2'd0, sb_valid_q[0]} + {2'd0, sb_valid_q[1]} +
-		                      {2'd0, sb_valid_q[2]} + {2'd0, sb_valid_q[3]};
+		dbg_sb_valid_popcnt = {1'b0, sb_valid_q[0]} + {1'b0, sb_valid_q[1]};
 	end
 	logic dbg_rdw_collision_q;
 	always_ff @(posedge clk) begin
@@ -3118,7 +3109,7 @@ module ppc604_dcache_vipt #(
 			end
 		end
 		if (~reset & do_pop_c & d2_store_push_ok &
-		    ((sb_head == sb_eff_tail_c) | (d2_pass2_q & (sb_head == (sb_eff_tail_c + 2'd1)))))
+		    ((sb_head == sb_eff_tail_c) | (d2_pass2_q & (sb_head == ~sb_eff_tail_c))))
 			$fatal(1, "SB pop/push same-slot collision!");
 		if (~reset & sb_bg_drain & d2_valid_q & d2_op_q.rd & d2_sb_pa_hit_q[sb_head])
 			$fatal(1, "sb_bg_drain popped SB head while matching D2 load active!");
@@ -3138,12 +3129,12 @@ module ppc604_dcache_vipt #(
 			$fatal(1, "sb_bg_drain triggered M10K RDW on active EX read!");
 		if (~reset & d1a_step_to_d1b & dbg_rdw_collision_q)
 			$fatal(1, "Active D1A->D1B consumed M10K read-during-write collision!");
-		if (~reset & ((sb_comm_q & ~sb_valid_q) != 4'b0000))
+		if (~reset & ((sb_comm_q & ~sb_valid_q) != 2'b00))
 			$fatal(1, "sb_comm_q set on invalid SB slot!");
 		if (~reset & (dbg_sb_valid_popcnt != sb_count))
 			$fatal(1, "sb_count=%0d diverged from sb_valid_q popcount=%0d!", sb_count, dbg_sb_valid_popcnt);
-		if (~reset & ((2'(sb_head + sb_count[1:0]) != sb_tail) |
-		              (2'(sb_head + sb_comm_cnt_q[1:0]) != sb_commit_ptr)))
+		if (~reset & (((sb_head ^ sb_count[0]) != sb_tail) |
+		              ((sb_head ^ sb_comm_cnt_q[0]) != sb_commit_ptr)))
 			$fatal(1, "SB circular pointer invariant violated: head=%0d cptr=%0d tail=%0d cnt=%0d ccnt=%0d",
 			       sb_head, sb_commit_ptr, sb_tail, sb_count, sb_comm_cnt_q);
 		if (~reset & sb_valid_q[sb_head] & sb_comm_q[sb_head] &
@@ -3226,13 +3217,11 @@ module ppc604_dcache_vipt #(
 			if (d2_op_q.rd) begin
 				for (int b = 0; b < 8; b++) begin
 					automatic logic [SB_SLOTS-1:0] exp_bh;
-					automatic logic [1:0] rs1, rs2, rs3, exp_sel;
+					automatic logic rs1, exp_sel;
 					for (int i = 0; i < SB_SLOTS; i++)
 						exp_bh[i] = d2_sb_pa_hit_q[i] & sb_be_q[i][b];
-					rs1 = sb_head + 2'd1;
-					rs2 = sb_head + 2'd2;
-					rs3 = sb_head + 2'd3;
-					exp_sel = exp_bh[rs3] ? rs3 : exp_bh[rs2] ? rs2 : exp_bh[rs1] ? rs1 : sb_head;
+					rs1 = ~sb_head;
+					exp_sel = exp_bh[rs1] ? rs1 : sb_head;
 					if (d2_sb_any_byte_q[b] != (|exp_bh))
 						$fatal(1, "d2_sb_any_byte_q mismatch on byte %0d", b);
 					if (d2_sb_any_byte_q[b] && (d2_sb_sel_slot_q[b] != exp_sel))
@@ -3246,16 +3235,16 @@ module ppc604_dcache_vipt #(
 			if (d2_is_stwcx & (d2_stwcx_cond_ok != (resv_valid_q & (resv_pa_q == {d2_rpn_q, d2_ea_munged_lo_q[11:5]}))))
 				$fatal(1, "d2_resv_match_q mismatch");
 		end
-		if (~reset & ((sb_comm_cnt_q != sb_comm_count) | (sb_has_comm_q != (sb_comm_count != 3'd0))))
+		if (~reset & ((sb_comm_cnt_q != sb_comm_count) | (sb_has_comm_q != (sb_comm_count != 2'd0))))
 			$fatal(1, "sb_comm_cnt_q mismatch: q=%0d has=%0b exp=%0d", sb_comm_cnt_q, sb_has_comm_q, sb_comm_count);
-		if (~reset & dbg_was_idle_or_mmuw_q & (state[B_SNOOP_RD] | state[B_PTW_LOOK]) & (sb_comm_count != 3'd0))
+		if (~reset & dbg_was_idle_or_mmuw_q & (state[B_SNOOP_RD] | state[B_PTW_LOOK]) & (sb_comm_count != 2'd0))
 			$fatal(1, "Snoop or PTW bypassed committed Store Buffer entry!");
 		if (~reset & state[B_PRI_TAG] & d2_valid_q & d2_is_word & d2_is_unc)
 			$fatal(1, "Uncached/CI op entered cacheable S_PRI_TAG!");
 		if (~reset & d2_valid_q & ~wb_flush & ((d2_dce_q != hid0_dce) | (d2_dlock_q != hid0_dlock)))
 			$fatal(1, "HID0[DCE/DLOCK] changed mid-flight while D2 active!");
 		if (~reset & (sb_slot_bg_ok_q != (sb_valid_q & sb_comm_q & ~sb_unc_q & sb_way_valid_q)))
-			$fatal(1, "sb_slot_bg_ok_q mismatch: got=%04b exp=%04b",
+			$fatal(1, "sb_slot_bg_ok_q mismatch: got=%02b exp=%02b",
 			       sb_slot_bg_ok_q, (sb_valid_q & sb_comm_q & ~sb_unc_q & sb_way_valid_q));
 		if (~reset & ~wb_flush & state[B_IDLE] & d2_valid_q & d2_resolved_q &
 		    ((d2_oth_res_lve_c | d2_st_res_lve_c) != (d2_retiring | d2_step_pass2)))
