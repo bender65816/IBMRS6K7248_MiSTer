@@ -475,9 +475,15 @@ DSPPC604_div u_ref_div (
 );
 
 // ---- FPU Wrapper vs DSPPC604_fpu + DSPPC604_fpscr + lfs/stfs ----
+/* verilator lint_off UNUSEDSIGNAL */
 logic [31:0] dut_cq_fpr_raw_busy_unused;
+logic [1:0]  dut_cq_alloc_ptr_unused;
+logic [2:0]  dut_cq_slot_v_unused;
+logic [2:0]  dut_cq_slot_raw_v_unused;
+logic [4:0]  dut_cq_frd0_unused, dut_cq_frd1_unused, dut_cq_frd2_unused;
 logic        dut_cq_pipe_byp_v_unused;
 logic [4:0]  dut_cq_pipe_byp_frd_unused;
+/* verilator lint_on UNUSEDSIGNAL */
 
 ppc604_fpu_wrap u_dut_fpu (
 	.clk              (clk),
@@ -529,6 +535,12 @@ ppc604_fpu_wrap u_dut_fpu (
 	.cq_pop_fex       (cq_pop_fex),
 	.cq_fpr_busy      (cq_fpr_busy),
 	.cq_fpr_raw_busy  (dut_cq_fpr_raw_busy_unused),
+	.cq_alloc_ptr_o   (dut_cq_alloc_ptr_unused),
+	.cq_slot_v_o      (dut_cq_slot_v_unused),
+	.cq_slot_raw_v_o  (dut_cq_slot_raw_v_unused),
+	.cq_slot_frd0_o   (dut_cq_frd0_unused),
+	.cq_slot_frd1_o   (dut_cq_frd1_unused),
+	.cq_slot_frd2_o   (dut_cq_frd2_unused),
 	.cq_pipe_byp_valid(dut_cq_pipe_byp_v_unused),
 	.cq_pipe_byp_frd  (dut_cq_pipe_byp_frd_unused),
 	.cq_count         (cq_count),

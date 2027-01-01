@@ -424,14 +424,12 @@ wire        ctr_ne_one = (ctr_in != 32'd1);
 wire        ctr_ok     = br_bo[2] | (ctr_ne_one ^ br_bo[1]);
 wire        cond_ok    = br_bo[4] | (cr_bit == br_bo[3]);
 wire [31:0] ctr_m1     = ctr_in - 32'd1;
-wire [31:0] pc_plus_4  = pc + 32'd4;
-wire [31:0] pc_plus_8  = pc + 32'd8;
 wire [31:0] br_imm_tgt = (br_aa ? 32'd0 : pc) + br_imm;
 
 assign br_ctr_dec = is_br & ~br_cf & ~br_bo[2];
 assign ctr_next   = br_ctr_dec ? ctr_m1 : ctr_in;
 assign br_taken   = (is_br | br_cf) & ctr_ok & cond_ok;
-assign seq_pc     = br_cf ? pc_plus_8 : pc_plus_4;
+assign seq_pc     = pc + (br_cf ? 32'd8 : 32'd4);
 
 always_comb begin
 	case (br_t'(br_kind))
@@ -455,17 +453,9 @@ function automatic logic neq32(input logic [31:0] x, input logic [31:0] y);
 	end
 endfunction
 
-// Parallel balanced 3-level LUT6 comparators (keeps br_taken/br_kind off comparator cone)
-wire miss_pc4        = neq32(pc_plus_4, pred_pc);
-wire miss_pc8        = neq32(pc_plus_8, pred_pc);
-wire miss_lr         = neq32({lr_in[31:2], 2'b00}, pred_pc);
-wire miss_ctr        = neq32({ctr_in[31:2], 2'b00}, pred_pc);
-wire miss_cf         = neq32({br_cf_tgt, 2'b00}, pred_pc);
-wire miss_imm        = neq32(br_imm_tgt, pred_pc);
-wire seq_miss        = br_cf ? miss_pc8 : miss_pc4;
-wire tgt_miss        = (br_t'(br_kind) == BR_LR)  ? miss_lr :
-                       (br_t'(br_kind) == BR_CTR) ? miss_ctr :
-                       br_cf ? miss_cf : miss_imm;
+// Balanced 3-level LUT6 32-bit comparators on pre-muxed seq_pc and br_target
+wire seq_miss        = neq32(seq_pc, pred_pc);
+wire tgt_miss        = neq32(br_target, pred_pc);
 assign next_pc       = br_taken ? br_target : seq_pc;
 assign br_mispredict = br_taken ? tgt_miss : seq_miss;
 
