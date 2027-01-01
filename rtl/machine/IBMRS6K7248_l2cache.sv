@@ -552,7 +552,13 @@ wire [1:0] data_wd_sel = (state == S_FILL_WR0) ? 2'd2 :
                          (state == S_FILL_WR1) ? 2'd3 :
                          (((state == S_WR_H1) && !r_dcbz) || (state == S_WB_CAP1)) ? 2'd1 : 2'd0;
 
+wire tag_waddr_use_init = (state == S_INIT) || (state == S_INVAL_SWEEP) ||
+                          (state == S_WB_MEM) || (state == S_FLUSH_WAY);
+wire tag_waddr_use_wb   = (state == S_WB_CAP1);
+
 always_ff @(posedge clk) begin
+	tag_waddr_q <= tag_waddr_use_init ? init_idx :
+	               tag_waddr_use_wb   ? wb_set   : r_set;
 	case (data_wd_sel)
 		2'd0: data_wd_q <= cdc_wdata[255:128];
 		2'd1: data_wd_q <= cdc_wdata[127:0];
@@ -658,7 +664,6 @@ always_ff @(posedge clk) begin
 	case (state)
 		S_INIT: begin
 			c_ack_seen  <= c_ack_sync2;
-			tag_waddr_q <= init_idx;
 			tag_we_q    <= 4'b1111;
 			tag_wd_q    <= '0;
 			plru_we_q   <= 1'b1;
@@ -671,7 +676,6 @@ always_ff @(posedge clk) begin
 		end
 
 		S_INVAL_SWEEP: begin
-			tag_waddr_q <= init_idx;
 			tag_we_q    <= 4'b1111;
 			tag_wd_q    <= '0;
 			plru_we_q   <= 1'b1;
@@ -787,7 +791,6 @@ always_ff @(posedge clk) begin
 					pf_aborted <= 1'b1;
 				end
 				if (r_is_ram && tag_hit && (r_we || dirty_hit)) begin
-					tag_waddr_q       <= r_set;
 					tag_we_q[hit_way] <= 1'b1;
 					tag_wd_q          <= {~r_we, 1'b0, r_tag};
 				end
@@ -831,7 +834,6 @@ always_ff @(posedge clk) begin
 
 				if (!l2_enable) begin
 					if (r_we && tag_hit) begin
-						tag_waddr_q       <= r_set;
 						tag_we_q[hit_way] <= 1'b1;
 						tag_wd_q          <= '0;
 					end
@@ -847,7 +849,6 @@ always_ff @(posedge clk) begin
 					pmu_l2_hit <= 1'b1;
 					act_way    <= hit_way;
 					if (!r_we && !r_dcbz) begin
-						tag_waddr_q <= r_set;
 						plru_we_q   <= 1'b1;
 						plru_wd_q   <= touch_plru(plru_q, hit_way);
 						c_rsrc_q    <= RSRC_HIT;
@@ -882,7 +883,6 @@ always_ff @(posedge clk) begin
 		end
 
 		S_WR_H0: begin
-			tag_waddr_q            <= r_set;
 			tag_we_q[act_way]      <= 1'b1;
 			tag_wd_q               <= {1'b1, 1'b1, r_tag};
 			plru_we_q              <= 1'b1;
@@ -947,7 +947,6 @@ always_ff @(posedge clk) begin
 		S_WB_CAP1: begin
 			cdc_wdata[127:0] <= act_half_data;
 			if (wb_reason == WB_EVICT) begin
-				tag_waddr_q       <= wb_set;
 				tag_we_q[act_way] <= 1'b1;
 				if (evict_swap_wr) begin
 					tag_wd_q               <= {1'b1, 1'b1, r_tag};
@@ -1004,7 +1003,6 @@ always_ff @(posedge clk) begin
 					end
 					WB_FLUSH: begin
 						if (fl_way == 2'd3) begin
-							tag_waddr_q <= init_idx;
 							tag_we_q    <= 4'b1111;
 							tag_wd_q    <= '0;
 							if (init_idx == {SETS_LOG2{1'b1}}) begin
@@ -1064,7 +1062,6 @@ always_ff @(posedge clk) begin
 		end
 
 		S_FILL_WR0: begin
-			tag_waddr_q            <= r_set;
 			tag_we_q[act_way]      <= 1'b1;
 			tag_wd_q               <= {1'b1, 1'b0, r_tag};
 			plru_we_q              <= 1'b1;
@@ -1204,7 +1201,6 @@ always_ff @(posedge clk) begin
 				wb_reason    <= WB_FLUSH;
 				state        <= S_WB_RD0;
 			end else if (fl_way == 2'd3) begin
-				tag_waddr_q <= init_idx;
 				tag_we_q    <= 4'b1111;
 				tag_wd_q    <= '0;
 				if (init_idx == {SETS_LOG2{1'b1}}) begin
