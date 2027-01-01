@@ -412,6 +412,7 @@ localparam int EX_SL = (EX_W + 11) / 12;
 
 logic        ex_v, d1_v, d1b_v, d2_v, wb_v;
 logic        d1_gld_v_q, d1_fld_v_q, d1b_gld_v_q, d1b_fld_v_q, d2_gld_v_q, d2_fld_v_q;
+logic        d1_dir_fpu_q, d1b_dir_fpu_q, d2_dir_fpu_q;
 logic        d1_ras_op_q, d1b_ras_op_q, d2_ras_op_q, d1b_unsafe_q, d2_unsafe_q;
 logic [EX_W-1:0] ex_vec_q;
 ex_op_t      ex_q;
@@ -1910,9 +1911,7 @@ wire d1_fast_free         = ~d1_v | ~d1b_v | ~d2_v | (~wb_stall_fast_q & ~d2_q.i
 assign ex_fpu_cq_fire_raw = ex_v & ex_q.is_fpu & ~ex_cap_busy & ~fpu_st & ex_cq_push_ok_w & fpu_req_ready &
                             d1_fast_free & ~flush_pipe_q & ~flush_ex_q & ~early_flush_ex_q;
 assign ex_fpu_cq_fire     = ex_fpu_cq_fire_raw & ~d1_early_redir & ~wb_redir_fast;
-wire dir_fpu_inflight_w   = (d1_v & d1_q.is_fpu & d1_q.rd_we) |
-                            (d1b_v & d1b_q.is_fpu & d1b_q.rd_we) |
-                            (d2_v & d2_q.is_fpu & d2_q.rd_we);
+wire dir_fpu_inflight_w   = d1_dir_fpu_q | d1b_dir_fpu_q | d2_dir_fpu_q;
 assign ex_fpu_dir_fire    = ex_v & ex_q.is_fpu & ~ex_cap_busy & ~fpu_st & ~ex_fpu_use_cq_w & fpu_cq_all_empty &
                             ~dir_fpu_inflight_w &
                             fpu_req_ready & ~flush_pipe_q & ~flush_ex_q & ~early_flush_ex_q & ~d1_early_redir & ~wb_redir_fast;
@@ -2044,18 +2043,45 @@ wire d1b_slot_ready   = ~d1b_v | d2_slot_ready;
 wire d1_slot_ready    = ~d1_v  | d1b_slot_ready;
 wire d1_advance       = d1_v & d1b_slot_ready & ~flush_pipe_q;
 
-(* keep *) logic [3:0] d2_en_g;
-(* keep *) logic [3:0] d1b_en_g;
-(* keep *) logic [3:0] d1_en_g;
+wire [3:0] d2_en_g;
+wire [3:0] d1b_en_g;
+wire [3:0] d1_en_g;
+wire       d2_eq_en_w;
+wire       d1b_eq_en_w;
+wire       d1_eq_en_w;
 logic [15:0] d2_en_b;
 logic [15:0] d1b_en_b;
 logic [15:0] d1_en_b;
-always_comb begin
-	for (int g = 0; g < 4; g++) begin
-		d2_en_g[g]  = ~((d2_v & wb_stall_fast_q) | (d2_is_mem_v_q & ~dc_d2_resp_valid));
-		d1b_en_g[g] = ~d1b_v | ~((d2_v & wb_stall_fast_q) | (d2_is_mem_v_q & ~dc_d2_resp_valid));
-		d1_en_g[g]  = ~d1_v  | ~d1b_v | ~((d2_v & wb_stall_fast_q) | (d2_is_mem_v_q & ~dc_d2_resp_valid));
+genvar gi_d_en;
+generate
+	for (gi_d_en = 0; gi_d_en < 4; gi_d_en++) begin : g_dstage_en_lc
+		wire d2_in  = ~((d2_v & wb_stall_fast_q) | (d2_is_mem_v_q & ~dc_d2_resp_valid));
+		wire d1b_in = ~d1b_v | ~((d2_v & wb_stall_fast_q) | (d2_is_mem_v_q & ~dc_d2_resp_valid));
+		wire d1_in  = ~d1_v  | ~d1b_v | ~((d2_v & wb_stall_fast_q) | (d2_is_mem_v_q & ~dc_d2_resp_valid));
+`ifdef VERILATOR
+		assign d2_en_g[gi_d_en]  = d2_in;
+		assign d1b_en_g[gi_d_en] = d1b_in;
+		assign d1_en_g[gi_d_en]  = d1_in;
+`else
+		lcell u_d2_en_lc  (.in(d2_in),  .out(d2_en_g[gi_d_en]));
+		lcell u_d1b_en_lc (.in(d1b_in), .out(d1b_en_g[gi_d_en]));
+		lcell u_d1_en_lc  (.in(d1_in),  .out(d1_en_g[gi_d_en]));
+`endif
 	end
+endgenerate
+`ifdef VERILATOR
+assign d2_eq_en_w  = ~((d2_v & wb_stall_fast_q) | (d2_is_mem_v_q & ~dc_d2_resp_valid));
+assign d1b_eq_en_w = ~d1b_v | ~((d2_v & wb_stall_fast_q) | (d2_is_mem_v_q & ~dc_d2_resp_valid));
+assign d1_eq_en_w  = ~d1_v  | ~d1b_v | ~((d2_v & wb_stall_fast_q) | (d2_is_mem_v_q & ~dc_d2_resp_valid));
+`else
+wire d2_eq_in_w  = ~((d2_v & wb_stall_fast_q) | (d2_is_mem_v_q & ~dc_d2_resp_valid));
+wire d1b_eq_in_w = ~d1b_v | ~((d2_v & wb_stall_fast_q) | (d2_is_mem_v_q & ~dc_d2_resp_valid));
+wire d1_eq_in_w  = ~d1_v  | ~d1b_v | ~((d2_v & wb_stall_fast_q) | (d2_is_mem_v_q & ~dc_d2_resp_valid));
+lcell u_d2_eq_en_lc  (.in(d2_eq_in_w),  .out(d2_eq_en_w));
+lcell u_d1b_eq_en_lc (.in(d1b_eq_in_w), .out(d1b_eq_en_w));
+lcell u_d1_eq_en_lc  (.in(d1_eq_in_w),  .out(d1_eq_en_w));
+`endif
+always_comb begin
 	for (int b = 0; b < 16; b++) begin
 		d2_en_b[b]  = d2_en_g[b >> 2];
 		d1b_en_b[b] = d1b_en_g[b >> 2];
@@ -2118,26 +2144,64 @@ wire [5:0] ex_cap_hit_w = {
 	ex_fast_hit_w | ((ex_d2_cap_q[0] | ex_d2_cap_q[3]) & ~wb_stall_fast_q)
 };
 
-// 4-bank coarsened EX clock enables + 3-bank IS LAB clock enables + 15 dedicated <=16-load IS DATA-mux leaf LUTs
-(* keep *) logic [3:0]  ex_en_g;
-(* keep *) logic [4:0]  ex_cap_en_g;
-(* keep *) logic [2:0]  is_en_g;
-(* keep *) logic [14:0] is_mux_en_g;
+// Explicit un-merged lcell fanout buffers (REMOVE_REDUNDANT_LOGIC_CELLS OFF on *en_lc*):
+// <=80 loads per ENA bank, <=16 loads per IS DATA-mux select, and <=10 loads per dedicated tag-eq select!
+wire [3:0]  ex_en_g;
+wire [1:0]  ex_eq_en_g;
+wire [4:0]  ex_cap_en_g;
+wire [2:0]  is_en_g;
+wire [14:0] is_mux_en_g;
 logic [20:0] ex_en_b;
 logic [10:0] is_en_b;
-always_comb begin
-	for (int g = 0; g < 4; g++)
-		ex_en_g[g] = ex_free2_w | (ex_mem_d1_w & dc_ex_ready) | (ex_fast_hit_w & dc_d2_resp_valid) |
+genvar gi_en;
+generate
+	for (gi_en = 0; gi_en < 4; gi_en++) begin : g_ex_en_lc
+		wire ex_in = ex_free2_w | (ex_mem_d1_w & dc_ex_ready) | (ex_fast_hit_w & dc_d2_resp_valid) |
 		             (ex_mem_hit_w & dc_ex_ready & dc_d2_resp_valid);
-	for (int g = 0; g < 3; g++)
-		is_en_g[g] = is_go_free2_w | (is_go_mem_d1_w & dc_ex_ready) | (is_go_fast_hit_w & dc_d2_resp_valid) |
+`ifdef VERILATOR
+		assign ex_en_g[gi_en] = ex_in;
+`else
+		lcell u_ex_en_lc (.in(ex_in), .out(ex_en_g[gi_en]));
+`endif
+	end
+	for (gi_en = 0; gi_en < 2; gi_en++) begin : g_ex_eq_en_lc
+		wire ex_eq_in = ex_free2_w | (ex_mem_d1_w & dc_ex_ready) | (ex_fast_hit_w & dc_d2_resp_valid) |
+		                (ex_mem_hit_w & dc_ex_ready & dc_d2_resp_valid);
+`ifdef VERILATOR
+		assign ex_eq_en_g[gi_en] = ex_eq_in;
+`else
+		lcell u_ex_eq_en_lc (.in(ex_eq_in), .out(ex_eq_en_g[gi_en]));
+`endif
+	end
+	for (gi_en = 0; gi_en < 3; gi_en++) begin : g_is_en_lc
+		wire is_in = is_go_free2_w | (is_go_mem_d1_w & dc_ex_ready) | (is_go_fast_hit_w & dc_d2_resp_valid) |
 		             (is_go_mem_hit_w & dc_ex_ready & dc_d2_resp_valid);
-	for (int m = 0; m < 15; m++)
-		is_mux_en_g[m] = is_go_free2_w | (is_go_mem_d1_w & dc_ex_ready) | (is_go_fast_hit_w & dc_d2_resp_valid) |
+`ifdef VERILATOR
+		assign is_en_g[gi_en] = is_in;
+`else
+		lcell u_is_en_lc (.in(is_in), .out(is_en_g[gi_en]));
+`endif
+	end
+	for (gi_en = 0; gi_en < 15; gi_en++) begin : g_is_mux_en_lc
+		wire is_mux_in = is_go_free2_w | (is_go_mem_d1_w & dc_ex_ready) | (is_go_fast_hit_w & dc_d2_resp_valid) |
 		                 (is_go_mem_hit_w & dc_ex_ready & dc_d2_resp_valid);
-	for (int k = 0; k < 5; k++)
-		ex_cap_en_g[k] = ex_free2_w | (ex_mem_d1_w & dc_ex_ready) | (ex_cap_hit_w[k] & dc_d2_resp_valid) |
-		                 (ex_mem_hit_w & dc_ex_ready & dc_d2_resp_valid);
+`ifdef VERILATOR
+		assign is_mux_en_g[gi_en] = is_mux_in;
+`else
+		lcell u_is_mux_en_lc (.in(is_mux_in), .out(is_mux_en_g[gi_en]));
+`endif
+	end
+	for (gi_en = 0; gi_en < 5; gi_en++) begin : g_ex_cap_en_lc
+		wire cap_in = ex_free2_w | (ex_mem_d1_w & dc_ex_ready) | (ex_cap_hit_w[gi_en] & dc_d2_resp_valid) |
+		              (ex_mem_hit_w & dc_ex_ready & dc_d2_resp_valid);
+`ifdef VERILATOR
+		assign ex_cap_en_g[gi_en] = cap_in;
+`else
+		lcell u_ex_cap_en_lc (.in(cap_in), .out(ex_cap_en_g[gi_en]));
+`endif
+	end
+endgenerate
+always_comb begin
 	for (int b = 0; b < 12; b++) ex_en_b[b] = ex_en_g[b / 4];
 	for (int k = 0; k < 5; k++)  ex_en_b[12 + k] = ex_cap_en_g[k];
 	ex_en_b[17] = ex_cap_en_g[4];
@@ -2715,71 +2779,96 @@ always_comb begin
 	                   wr_q, is_snoop_fa, is_snoop_fb, is_snoop_fc);
 end
 
-// Pre-registered 1-bit IS GPR bypass match signals (pure-FF ex_q fields sever wb_redir_fast/ex_fpu_cq_fire from is_d1_eq!)
-wire [5:0] next_ex_gb_rd_w  = ex_en_b[18] ? is_to_ex_pkt.rd : ex_q.rd;
+// Pre-registered 1-bit IS GPR/FPR bypass match signals:
+// ALL 30 signals are 100% Shannon-cofactored BEFORE ex_eq_en_g / d1_eq_en_w / d1b_eq_en_w / d2_eq_en_w
+// so {is_mux_en_g, stage_eq_en} selects among 4 pure-FF booleans in ONE single 6-LUT (0.22 ns) right at FF D!
+wire [5:0] is_dst_rd_w      = is_dec.frd_wr ? {1'b0, is_dec.frd} : is_dec.rd;
 wire [5:0] next_d1_fidx_w   = (ex_q.rd_we & ~ex_q.rd_is_fp & ~ex_q.is_sys_rd & ~ex_q.upd_we)
                               ? ex_q.rd : ex_q.upd_ra;
 wire [5:0] next_wb0_fidx_w  = ~wb_hold_q ? d2_q.rd     : wb_q.rd;
 wire [5:0] next_wb1_fidx_w  = ~wb_hold_q ? d2_q.upd_ra : wb_q.upd_ra;
 
-wire rf_ex_gb_eq_a_w  = rf_src_dec_w.ra_rd & (next_ex_gb_rd_w == rf_src_dec_w.ra);
-wire rf_ex_gb_eq_b_w  = rf_use_b_w         & (next_ex_gb_rd_w == rf_src_dec_w.rb);
-wire rf_ex_gb_eq_c_w  = rf_src_dec_w.rc_rd & (next_ex_gb_rd_w == rf_src_dec_w.rc);
-wire is_ex_gb_eq_a_w  = is_dec.ra_rd       & (next_ex_gb_rd_w == is_dec.ra);
-wire is_ex_gb_eq_b_w  = is_use_b_q         & (next_ex_gb_rd_w == is_dec.rb);
-wire is_ex_gb_eq_c_w  = is_dec.rc_rd       & (next_ex_gb_rd_w == is_dec.rc);
+wire rf_ex_gb_new_a   = rf_src_dec_w.ra_rd & (is_dst_rd_w == rf_src_dec_w.ra);
+wire rf_ex_gb_old_a   = rf_src_dec_w.ra_rd & (ex_q.rd     == rf_src_dec_w.ra);
+wire rf_ex_gb_new_b   = rf_use_b_w         & (is_dst_rd_w == rf_src_dec_w.rb);
+wire rf_ex_gb_old_b   = rf_use_b_w         & (ex_q.rd     == rf_src_dec_w.rb);
+wire rf_ex_gb_new_c   = rf_src_dec_w.rc_rd & (is_dst_rd_w == rf_src_dec_w.rc);
+wire rf_ex_gb_old_c   = rf_src_dec_w.rc_rd & (ex_q.rd     == rf_src_dec_w.rc);
+wire is_ex_gb_new_a   = is_dec.ra_rd       & (is_dst_rd_w == is_dec.ra);
+wire is_ex_gb_old_a   = is_dec.ra_rd       & (ex_q.rd     == is_dec.ra);
+wire is_ex_gb_new_b   = is_use_b_q         & (is_dst_rd_w == is_dec.rb);
+wire is_ex_gb_old_b   = is_use_b_q         & (ex_q.rd     == is_dec.rb);
+wire is_ex_gb_new_c   = is_dec.rc_rd       & (is_dst_rd_w == is_dec.rc);
+wire is_ex_gb_old_c   = is_dec.rc_rd       & (ex_q.rd     == is_dec.rc);
 
-wire rf_ex_eq_a_w     = rf_src_dec_w.ra_rd & (ex_en_b[20]  ? (is_fast_gpr_idx   == rf_src_dec_w.ra) : (ex_fast_gpr_idx_q == rf_src_dec_w.ra));
-wire rf_d1_eq_a_w     = rf_src_dec_w.ra_rd & (d1_en_b[13]  ? (next_d1_fidx_w    == rf_src_dec_w.ra) : (d1_fwd_idx        == rf_src_dec_w.ra));
-wire rf_d1_ld_eq_a_w  = rf_src_dec_w.ra_rd & (d1_en_b[13]  ? (ex_q.rd           == rf_src_dec_w.ra) : (d1_q.rd           == rf_src_dec_w.ra));
-wire rf_d1b_eq_a_w    = rf_src_dec_w.ra_rd & (d1b_en_b[14] ? (d1_fwd_idx        == rf_src_dec_w.ra) : (d1b_fwd_idx       == rf_src_dec_w.ra));
-wire rf_d1b_ld_eq_a_w = rf_src_dec_w.ra_rd & (d1b_en_b[14] ? (d1_q.rd           == rf_src_dec_w.ra) : (d1b_q.rd          == rf_src_dec_w.ra));
-wire rf_d2_eq_a_w     = rf_src_dec_w.ra_rd & (d2_en_b[14]  ? (d1b_fwd_idx       == rf_src_dec_w.ra) : (d2_fwd_idx        == rf_src_dec_w.ra));
-wire rf_d2_ld_eq_a_w  = rf_src_dec_w.ra_rd & (d2_en_b[14]  ? (d1b_q.rd          == rf_src_dec_w.ra) : (d2_q.rd           == rf_src_dec_w.ra));
+wire rf_ex_gb_eq_a_w  = ex_eq_en_g[0] ? rf_ex_gb_new_a : rf_ex_gb_old_a;
+wire rf_ex_gb_eq_b_w  = ex_eq_en_g[0] ? rf_ex_gb_new_b : rf_ex_gb_old_b;
+wire rf_ex_gb_eq_c_w  = ex_eq_en_g[1] ? rf_ex_gb_new_c : rf_ex_gb_old_c;
+wire is_ex_gb_eq_a_w  = ex_eq_en_g[0] ? is_ex_gb_new_a : is_ex_gb_old_a;
+wire is_ex_gb_eq_b_w  = ex_eq_en_g[0] ? is_ex_gb_new_b : is_ex_gb_old_b;
+wire is_ex_gb_eq_c_w  = ex_eq_en_g[1] ? is_ex_gb_new_c : is_ex_gb_old_c;
+
+wire rf_ex_eq_a_w     = rf_src_dec_w.ra_rd & (ex_eq_en_g[0] ? (is_fast_gpr_idx   == rf_src_dec_w.ra) : (ex_fast_gpr_idx_q == rf_src_dec_w.ra));
+wire rf_d1_eq_a_w     = rf_src_dec_w.ra_rd & (d1_eq_en_w    ? (next_d1_fidx_w    == rf_src_dec_w.ra) : (d1_fwd_idx        == rf_src_dec_w.ra));
+wire rf_d1_ld_eq_a_w  = rf_src_dec_w.ra_rd & (d1_eq_en_w    ? (ex_q.rd           == rf_src_dec_w.ra) : (d1_q.rd           == rf_src_dec_w.ra));
+wire rf_d1b_eq_a_w    = rf_src_dec_w.ra_rd & (d1b_eq_en_w   ? (d1_fwd_idx        == rf_src_dec_w.ra) : (d1b_fwd_idx       == rf_src_dec_w.ra));
+wire rf_d1b_ld_eq_a_w = rf_src_dec_w.ra_rd & (d1b_eq_en_w   ? (d1_q.rd           == rf_src_dec_w.ra) : (d1b_q.rd          == rf_src_dec_w.ra));
+wire rf_d2_eq_a_w     = rf_src_dec_w.ra_rd & (d2_eq_en_w    ? (d1b_fwd_idx       == rf_src_dec_w.ra) : (d2_fwd_idx        == rf_src_dec_w.ra));
+wire rf_d2_ld_eq_a_w  = rf_src_dec_w.ra_rd & (d2_eq_en_w    ? (d1b_q.rd          == rf_src_dec_w.ra) : (d2_q.rd           == rf_src_dec_w.ra));
 wire rf_wb0_eq_a_w    = rf_src_dec_w.ra_rd & (next_wb0_fidx_w == rf_src_dec_w.ra);
 wire rf_wb1_eq_a_w    = rf_src_dec_w.ra_rd & (next_wb1_fidx_w == rf_src_dec_w.ra);
 
-wire rf_ex_eq_b_w     = rf_use_b_w & (ex_en_b[20]  ? (is_fast_gpr_idx   == rf_src_dec_w.rb) : (ex_fast_gpr_idx_q == rf_src_dec_w.rb));
-wire rf_d1_eq_b_w     = rf_use_b_w & (d1_en_b[13]  ? (next_d1_fidx_w    == rf_src_dec_w.rb) : (d1_fwd_idx        == rf_src_dec_w.rb));
-wire rf_d1_ld_eq_b_w  = rf_use_b_w & (d1_en_b[13]  ? (ex_q.rd           == rf_src_dec_w.rb) : (d1_q.rd           == rf_src_dec_w.rb));
-wire rf_d1b_eq_b_w    = rf_use_b_w & (d1b_en_b[14] ? (d1_fwd_idx        == rf_src_dec_w.rb) : (d1b_fwd_idx       == rf_src_dec_w.rb));
-wire rf_d1b_ld_eq_b_w = rf_use_b_w & (d1b_en_b[14] ? (d1_q.rd           == rf_src_dec_w.rb) : (d1b_q.rd          == rf_src_dec_w.rb));
-wire rf_d2_eq_b_w     = rf_use_b_w & (d2_en_b[14]  ? (d1b_fwd_idx       == rf_src_dec_w.rb) : (d2_fwd_idx        == rf_src_dec_w.rb));
-wire rf_d2_ld_eq_b_w  = rf_use_b_w & (d2_en_b[14]  ? (d1b_q.rd          == rf_src_dec_w.rb) : (d2_q.rd           == rf_src_dec_w.rb));
+wire rf_ex_eq_b_w     = rf_use_b_w & (ex_eq_en_g[0] ? (is_fast_gpr_idx   == rf_src_dec_w.rb) : (ex_fast_gpr_idx_q == rf_src_dec_w.rb));
+wire rf_d1_eq_b_w     = rf_use_b_w & (d1_eq_en_w    ? (next_d1_fidx_w    == rf_src_dec_w.rb) : (d1_fwd_idx        == rf_src_dec_w.rb));
+wire rf_d1_ld_eq_b_w  = rf_use_b_w & (d1_eq_en_w    ? (ex_q.rd           == rf_src_dec_w.rb) : (d1_q.rd           == rf_src_dec_w.rb));
+wire rf_d1b_eq_b_w    = rf_use_b_w & (d1b_eq_en_w   ? (d1_fwd_idx        == rf_src_dec_w.rb) : (d1b_fwd_idx       == rf_src_dec_w.rb));
+wire rf_d1b_ld_eq_b_w = rf_use_b_w & (d1b_eq_en_w   ? (d1_q.rd           == rf_src_dec_w.rb) : (d1b_q.rd          == rf_src_dec_w.rb));
+wire rf_d2_eq_b_w     = rf_use_b_w & (d2_eq_en_w    ? (d1b_fwd_idx       == rf_src_dec_w.rb) : (d2_fwd_idx        == rf_src_dec_w.rb));
+wire rf_d2_ld_eq_b_w  = rf_use_b_w & (d2_eq_en_w    ? (d1b_q.rd          == rf_src_dec_w.rb) : (d2_q.rd           == rf_src_dec_w.rb));
 wire rf_wb0_eq_b_w    = rf_use_b_w & (next_wb0_fidx_w == rf_src_dec_w.rb);
 wire rf_wb1_eq_b_w    = rf_use_b_w & (next_wb1_fidx_w == rf_src_dec_w.rb);
 
-wire is_ex_eq_a_w     = is_dec.ra_rd & (ex_en_b[20]  ? (is_fast_gpr_idx   == is_dec.ra) : (ex_fast_gpr_idx_q == is_dec.ra));
-wire is_d1_eq_a_w     = is_dec.ra_rd & (d1_en_b[13]  ? (next_d1_fidx_w    == is_dec.ra) : (d1_fwd_idx        == is_dec.ra));
-wire is_d1_ld_eq_a_w  = is_dec.ra_rd & (d1_en_b[13]  ? (ex_q.rd           == is_dec.ra) : (d1_q.rd           == is_dec.ra));
-wire is_d1b_eq_a_w    = is_dec.ra_rd & (d1b_en_b[14] ? (d1_fwd_idx        == is_dec.ra) : (d1b_fwd_idx       == is_dec.ra));
-wire is_d1b_ld_eq_a_w = is_dec.ra_rd & (d1b_en_b[14] ? (d1_q.rd           == is_dec.ra) : (d1b_q.rd          == is_dec.ra));
-wire is_d2_eq_a_w     = is_dec.ra_rd & (d2_en_b[14]  ? (d1b_fwd_idx       == is_dec.ra) : (d2_fwd_idx        == is_dec.ra));
-wire is_d2_ld_eq_a_w  = is_dec.ra_rd & (d2_en_b[14]  ? (d1b_q.rd          == is_dec.ra) : (d2_q.rd           == is_dec.ra));
+wire is_ex_eq_a_w     = is_dec.ra_rd & (ex_eq_en_g[0] ? (is_fast_gpr_idx   == is_dec.ra) : (ex_fast_gpr_idx_q == is_dec.ra));
+wire is_d1_eq_a_w     = is_dec.ra_rd & (d1_eq_en_w    ? (next_d1_fidx_w    == is_dec.ra) : (d1_fwd_idx        == is_dec.ra));
+wire is_d1_ld_eq_a_w  = is_dec.ra_rd & (d1_eq_en_w    ? (ex_q.rd           == is_dec.ra) : (d1_q.rd           == is_dec.ra));
+wire is_d1b_eq_a_w    = is_dec.ra_rd & (d1b_eq_en_w   ? (d1_fwd_idx        == is_dec.ra) : (d1b_fwd_idx       == is_dec.ra));
+wire is_d1b_ld_eq_a_w = is_dec.ra_rd & (d1b_eq_en_w   ? (d1_q.rd           == is_dec.ra) : (d1b_q.rd          == is_dec.ra));
+wire is_d2_eq_a_w     = is_dec.ra_rd & (d2_eq_en_w    ? (d1b_fwd_idx       == is_dec.ra) : (d2_fwd_idx        == is_dec.ra));
+wire is_d2_ld_eq_a_w  = is_dec.ra_rd & (d2_eq_en_w    ? (d1b_q.rd          == is_dec.ra) : (d2_q.rd           == is_dec.ra));
 wire is_wb0_eq_a_w    = is_dec.ra_rd & (next_wb0_fidx_w == is_dec.ra);
 wire is_wb1_eq_a_w    = is_dec.ra_rd & (next_wb1_fidx_w == is_dec.ra);
 
-wire is_ex_eq_b_w     = is_use_b_q & (ex_en_b[20]  ? (is_fast_gpr_idx   == is_dec.rb) : (ex_fast_gpr_idx_q == is_dec.rb));
-wire is_d1_eq_b_w     = is_use_b_q & (d1_en_b[13]  ? (next_d1_fidx_w    == is_dec.rb) : (d1_fwd_idx        == is_dec.rb));
-wire is_d1_ld_eq_b_w  = is_use_b_q & (d1_en_b[13]  ? (ex_q.rd           == is_dec.rb) : (d1_q.rd           == is_dec.rb));
-wire is_d1b_eq_b_w    = is_use_b_q & (d1b_en_b[14] ? (d1_fwd_idx        == is_dec.rb) : (d1b_fwd_idx       == is_dec.rb));
-wire is_d1b_ld_eq_b_w = is_use_b_q & (d1b_en_b[14] ? (d1_q.rd           == is_dec.rb) : (d1b_q.rd          == is_dec.rb));
-wire is_d2_eq_b_w     = is_use_b_q & (d2_en_b[14]  ? (d1b_fwd_idx       == is_dec.rb) : (d2_fwd_idx        == is_dec.rb));
-wire is_d2_ld_eq_b_w  = is_use_b_q & (d2_en_b[14]  ? (d1b_q.rd          == is_dec.rb) : (d2_q.rd           == is_dec.rb));
+wire is_ex_eq_b_w     = is_use_b_q & (ex_eq_en_g[0] ? (is_fast_gpr_idx   == is_dec.rb) : (ex_fast_gpr_idx_q == is_dec.rb));
+wire is_d1_eq_b_w     = is_use_b_q & (d1_eq_en_w    ? (next_d1_fidx_w    == is_dec.rb) : (d1_fwd_idx        == is_dec.rb));
+wire is_d1_ld_eq_b_w  = is_use_b_q & (d1_eq_en_w    ? (ex_q.rd           == is_dec.rb) : (d1_q.rd           == is_dec.rb));
+wire is_d1b_eq_b_w    = is_use_b_q & (d1b_eq_en_w   ? (d1_fwd_idx        == is_dec.rb) : (d1b_fwd_idx       == is_dec.rb));
+wire is_d1b_ld_eq_b_w = is_use_b_q & (d1b_eq_en_w   ? (d1_q.rd           == is_dec.rb) : (d1b_q.rd          == is_dec.rb));
+wire is_d2_eq_b_w     = is_use_b_q & (d2_eq_en_w    ? (d1b_fwd_idx       == is_dec.rb) : (d2_fwd_idx        == is_dec.rb));
+wire is_d2_ld_eq_b_w  = is_use_b_q & (d2_eq_en_w    ? (d1b_q.rd          == is_dec.rb) : (d2_q.rd           == is_dec.rb));
 wire is_wb0_eq_b_w    = is_use_b_q & (next_wb0_fidx_w == is_dec.rb);
 wire is_wb1_eq_b_w    = is_use_b_q & (next_wb1_fidx_w == is_dec.rb);
 
-wire [5:0] next_d1b_ld_rd_w = d1b_en_b[14] ? d1_q.rd : d1b_q.rd;
-wire [4:0] next_ex_fb_rd_w  = ex_en_b[19]  ? is_dec.frd : ex_q.rd[4:0];
-wire [4:0] next_d1_fb_rd_w  = d1_en_b[13]  ? ex_q.rd[4:0] : d1_q.rd[4:0];
-wire rf_ex_fb_eq_w       = fpr_match_any(rf_src_dec_w, next_ex_fb_rd_w);
-wire is_ex_fb_eq_w       = fpr_match_any(is_dec,       next_ex_fb_rd_w);
-wire rf_d1_fb_eq_w       = fpr_match_any(rf_src_dec_w, next_d1_fb_rd_w);
-wire is_d1_fb_eq_w       = fpr_match_any(is_dec,       next_d1_fb_rd_w);
-wire rf_d1b_ld_eq_c_w    = rf_src_dec_w.rc_rd & (next_d1b_ld_rd_w == rf_src_dec_w.rc);
-wire rf_d1b_fld_eq_any_w = fpr_match_any(rf_src_dec_w, next_d1b_ld_rd_w[4:0]);
-wire is_d1b_ld_eq_c_w    = is_dec.rc_rd & (next_d1b_ld_rd_w == is_dec.rc);
-wire is_d1b_fld_eq_any_w = fpr_match_any(is_dec,       next_d1b_ld_rd_w[4:0]);
+wire rf_ex_fb_new        = fpr_match_any(rf_src_dec_w, is_dec.frd);
+wire rf_ex_fb_old        = fpr_match_any(rf_src_dec_w, ex_q.rd[4:0]);
+wire is_ex_fb_new        = fpr_match_any(is_dec,       is_dec.frd);
+wire is_ex_fb_old        = fpr_match_any(is_dec,       ex_q.rd[4:0]);
+wire rf_d1_fb_old        = fpr_match_any(rf_src_dec_w, d1_q.rd[4:0]);
+wire is_d1_fb_old        = fpr_match_any(is_dec,       d1_q.rd[4:0]);
+wire rf_d1b_fld_old      = fpr_match_any(rf_src_dec_w, d1b_q.rd[4:0]);
+wire is_d1b_fld_old      = fpr_match_any(is_dec,       d1b_q.rd[4:0]);
+wire rf_d1b_ld_new_c     = rf_src_dec_w.rc_rd & (d1_q.rd  == rf_src_dec_w.rc);
+wire rf_d1b_ld_old_c     = rf_src_dec_w.rc_rd & (d1b_q.rd == rf_src_dec_w.rc);
+wire is_d1b_ld_new_c     = is_dec.rc_rd       & (d1_q.rd  == is_dec.rc);
+wire is_d1b_ld_old_c     = is_dec.rc_rd       & (d1b_q.rd == is_dec.rc);
+
+wire rf_ex_fb_eq_w       = ex_eq_en_g[1] ? rf_ex_fb_new    : rf_ex_fb_old;
+wire is_ex_fb_eq_w       = ex_eq_en_g[1] ? is_ex_fb_new    : is_ex_fb_old;
+wire rf_d1_fb_eq_w       = d1_eq_en_w    ? rf_ex_fb_old    : rf_d1_fb_old;
+wire is_d1_fb_eq_w       = d1_eq_en_w    ? is_ex_fb_old    : is_d1_fb_old;
+wire rf_d1b_ld_eq_c_w    = d1b_eq_en_w   ? rf_d1b_ld_new_c : rf_d1b_ld_old_c;
+wire is_d1b_ld_eq_c_w    = d1b_eq_en_w   ? is_d1b_ld_new_c : is_d1b_ld_old_c;
+wire rf_d1b_fld_eq_any_w = d1b_eq_en_w   ? rf_d1_fb_old    : rf_d1b_fld_old;
+wire is_d1b_fld_eq_any_w = d1b_eq_en_w   ? is_d1_fb_old    : is_d1b_fld_old;
 
 // Pre-decode incoming IS serializing & control flags (0 32-bit FPR/GPR decoders in IS!)
 
@@ -3181,6 +3270,9 @@ always_ff @(posedge clk) begin
 		d1b_fld_v_q         <= 1'b0;
 		d2_gld_v_q          <= 1'b0;
 		d2_fld_v_q          <= 1'b0;
+		d1_dir_fpu_q        <= 1'b0;
+		d1b_dir_fpu_q       <= 1'b0;
+		d2_dir_fpu_q        <= 1'b0;
 		d1_ras_op_q         <= 1'b0;
 		d1b_ras_op_q        <= 1'b0;
 		d2_ras_op_q         <= 1'b0;
@@ -3464,6 +3556,9 @@ always_ff @(posedge clk) begin
 			d1b_fld_v_q       <= 1'b0;
 			d2_gld_v_q        <= 1'b0;
 			d2_fld_v_q        <= 1'b0;
+			d1_dir_fpu_q      <= 1'b0;
+			d1b_dir_fpu_q     <= 1'b0;
+			d2_dir_fpu_q      <= 1'b0;
 			d1_ras_op_q       <= 1'b0;
 			d1b_ras_op_q      <= 1'b0;
 			d2_ras_op_q       <= 1'b0;
@@ -3594,6 +3689,7 @@ always_ff @(posedge clk) begin
 			d2_v            <= d1b_v | d2_wb_blk | d2_mem_wait;
 			d2_gld_v_q      <= d2_slot_ready ? d1b_gld_v_q             : d2_gld_v_q;
 			d2_fld_v_q      <= d2_slot_ready ? d1b_fld_v_q             : d2_fld_v_q;
+			d2_dir_fpu_q    <= d2_slot_ready ? d1b_dir_fpu_q           : d2_dir_fpu_q;
 			d2_ras_op_q     <= d2_slot_ready ? d1b_ras_op_q            : d2_ras_op_q;
 			d2_unsafe_q     <= d2_slot_ready ? d1b_unsafe_q            : d2_unsafe_q;
 			d2_is_mem_v_q   <= d2_slot_ready ? (d1b_v &  d1b_q.is_mem) : d2_is_mem_v_q;
@@ -3607,6 +3703,7 @@ always_ff @(posedge clk) begin
 			d1b_v           <= d1_v | (d1b_v & (d2_wb_blk | d2_mem_wait));
 			d1b_gld_v_q     <= d1b_slot_ready ? d1_gld_v_q                : d1b_gld_v_q;
 			d1b_fld_v_q     <= d1b_slot_ready ? d1_fld_v_q                : d1b_fld_v_q;
+			d1b_dir_fpu_q   <= d1b_slot_ready ? d1_dir_fpu_q              : d1b_dir_fpu_q;
 			d1b_ras_op_q    <= d1b_slot_ready ? d1_ras_op_q               : d1b_ras_op_q;
 			d1b_unsafe_q    <= d1b_slot_ready ? (d1_v & (d1_q.may_exc | (d1_q.pc_miss & ~d1_q.did_early_redir & ~d1_early_redir))) : d1b_unsafe_q;
 			d1b_fwd_v       <= d1b_slot_ready ? d1_fwd_v                  : d1b_fwd_v;
@@ -3614,11 +3711,12 @@ always_ff @(posedge clk) begin
 
 			// EX -> D1A valid/fwd FFs (1-IPC streaming via d1_slot_ready; registered 1-FF d1_fwd_v!)
 			if (d1_slot_ready) begin
-				d1_v        <= ex_can_leave;
-				d1_gld_v_q  <= ex_can_leave & ex_q.is_mem_rd & ex_q.rd_we & ~ex_q.rd_is_fp;
-				d1_fld_v_q  <= ex_can_leave & ex_q.is_mem_rd & ex_q.rd_we &  ex_q.rd_is_fp & ~ex_mem_fsgl_w;
-				d1_ras_op_q <= ex_can_leave & (ex_br_lk_w | (ex_q.br_kind == 2'(BR_LR)));
-				d1_fwd_v    <= ex_can_leave & ex_q.has_gpr_fwd;
+				d1_v         <= ex_can_leave;
+				d1_gld_v_q   <= ex_can_leave & ex_q.is_mem_rd & ex_q.rd_we & ~ex_q.rd_is_fp;
+				d1_fld_v_q   <= ex_can_leave & ex_q.is_mem_rd & ex_q.rd_we &  ex_q.rd_is_fp & ~ex_mem_fsgl_w;
+				d1_dir_fpu_q <= ex_can_leave & ex_q.is_fpu & ~ex_fpu_cq_fire & ex_q.rd_we & fpu_result_we;
+				d1_ras_op_q  <= ex_can_leave & (ex_br_lk_w | (ex_q.br_kind == 2'(BR_LR)));
+				d1_fwd_v     <= ex_can_leave & ex_q.has_gpr_fwd;
 			end
 			// 1-FF exact-alignment freshness flag matching u_dcache.d1a_from_ex_q
 			d1_from_ex_q  <= d1_slot_ready & ex_mem_leave;
@@ -3904,6 +4002,10 @@ always_ff @(posedge clk) begin
 		if (any_pre_cq_q != (d1_pre_cq_q | d1b_pre_cq_q | d2_pre_cq_q | wb_pre_cq_q))
 			$fatal(1, "ppc604_core: any_pre_cq_q mismatch got=%0b exp=%0b",
 			       any_pre_cq_q, (d1_pre_cq_q | d1b_pre_cq_q | d2_pre_cq_q | wb_pre_cq_q));
+		if ((d1_dir_fpu_q  != (d1_v  & d1_q.is_fpu  & d1_q.rd_we))  |
+		    (d1b_dir_fpu_q != (d1b_v & d1b_q.is_fpu & d1b_q.rd_we)) |
+		    (d2_dir_fpu_q  != (d2_v  & d2_q.is_fpu  & d2_q.rd_we)))
+			$fatal(1, "ppc604_core: dir_fpu_q mismatch");
 		if (early_flush_ex_q & (wb_lfs_pend_q | (lfs_st != 2'd0)))
 			$fatal(1, "ppc604_core: early_flush_ex_q overlapped WB lfs denormal");
 		if ((ex_fast_gpr_v_q | ex_fast_cr_v_q | ex_fast_ca_v_q | ex_fast_ov_v_q | ex_fast_lr_v_q | ex_fast_ctr_v_q) & ~ex_v)
