@@ -277,6 +277,7 @@ module ppc604_mmu #(
 	logic                  w_dcbz;
 	logic                  w_way;
 	logic                  w_h;
+	logic [25:0]           w_pteg_q;
 	logic [2:0]            w_pte_idx;
 	logic [31:0]           w_pte_w1;
 	logic                  w_found;
@@ -598,11 +599,21 @@ module ppc604_mmu #(
 	// =========================================================================
 	// Hardware Hashed Page-Table Walker (Primary + Secondary PTEGs, R/C updates)
 	// =========================================================================
-	wire [18:0] w_hash1 = {3'b000, w_vpn[15:0]} ^ w_vsid[18:0];
-	wire [18:0] w_hash  = w_h ? ~w_hash1 : w_hash1;
-	wire [25:0] w_pteg_w= {sdr1[31:25], sdr1[24:16] | (w_hash[18:10] & sdr1[8:0]), w_hash[9:0]};
-	wire [29:0] w_pte_w = {w_pteg_w, w_pte_idx, 1'b0};
-	wire [31:0] w_match = {1'b1, w_vsid, w_h, w_vpn[15:10]};
+	function automatic logic [25:0] calc_pteg(
+		input logic [31:0] sdr1_v,
+		input logic [19:0] vpn_v,
+		input logic [23:0] vsid_v,
+		input logic        h_v
+	);
+		logic [18:0] h1, h;
+		begin
+			h1        = {3'b000, vpn_v[15:0]} ^ vsid_v[18:0];
+			h         = h_v ? ~h1 : h1;
+			calc_pteg = {sdr1_v[31:25], sdr1_v[24:16] | (h[18:10] & sdr1_v[8:0]), h[9:0]};
+		end
+	endfunction
+
+	wire [31:0] w_match  = {1'b1, w_vsid, w_h, w_vpn[15:10]};
 
 	wire        w_install_ok = (w_state == W_DONE) & w_found & ~w_pfault & ~w_abort &
 	                           ~w_tlbie_seen & ~tlbie_req;
@@ -659,7 +670,7 @@ module ppc604_mmu #(
 	wire w_mem_phase = (w_state == W_RD0) | (w_state == W_RD1) | (w_state == W_WR_RC);
 	assign ptw_req   = w_mem_phase & w_req_active;
 	assign ptw_we    = (w_state == W_WR_RC);
-	assign ptw_addr  = (w_state == W_RD0) ? w_pte_w : (w_pte_w + 30'd1);
+	assign ptw_addr  = {w_pteg_q, w_pte_idx, (w_state != W_RD0)};
 	assign ptw_be    = (w_state == W_WR_RC) ? {2'b00, w_need_r, w_need_c} : 4'b1111;
 	assign ptw_wdata = {16'd0, w_pte_w1[15:8] | 8'h01, w_pte_w1[7:0] | 8'h80};
 
@@ -746,6 +757,7 @@ module ppc604_mmu #(
 					w_dcbz       <= dw_pend_dcbz;
 					w_way        <= dw_pend_way;
 					w_h          <= 1'b0;
+					w_pteg_q     <= calc_pteg(sdr1, dw_pend_vpn, dw_pend_vsid, 1'b0);
 					w_pte_idx    <= 3'd0;
 					w_found      <= 1'b0;
 					w_pfault     <= 1'b0;
@@ -763,6 +775,7 @@ module ppc604_mmu #(
 					w_dcbz       <= 1'b0;
 					w_way        <= iw_pend_way;
 					w_h          <= 1'b0;
+					w_pteg_q     <= calc_pteg(sdr1, iw_pend_vpn, iw_pend_vsid, 1'b0);
 					w_pte_idx    <= 3'd0;
 					w_found      <= 1'b0;
 					w_pfault     <= 1'b0;
@@ -783,6 +796,7 @@ module ppc604_mmu #(
 							w_pte_idx <= w_pte_idx + 3'd1;
 						end else if (~w_h) begin
 							w_h       <= 1'b1;
+							w_pteg_q  <= calc_pteg(sdr1, w_vpn, w_vsid, 1'b1);
 							w_pte_idx <= 3'd0;
 						end
 					end
@@ -950,6 +964,16 @@ module ppc604_mmu #(
 			endcase
 		end
 	end
+
+	/* synthesis translate_off */
+	wire [25:0] w_pteg_w = calc_pteg(sdr1, w_vpn, w_vsid, w_h);
+	wire [29:0] w_pte_w  = {w_pteg_w, w_pte_idx, 1'b0};
+	always_ff @(posedge clk) begin
+		if (~reset & ptw_req & (ptw_addr != ((w_state == W_RD0) ? w_pte_w : (w_pte_w + 30'd1))))
+			$fatal(1, "ppc604_mmu: ptw_addr mismatch got=%08x exp=%08x",
+			       {ptw_addr, 2'b00}, {((w_state == W_RD0) ? w_pte_w : (w_pte_w + 30'd1)), 2'b00});
+	end
+	/* synthesis translate_on */
 
 	wire _unused_mmu_ok = &{1'b0,
 		unused_sb_cfg,

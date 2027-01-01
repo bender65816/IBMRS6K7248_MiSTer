@@ -427,10 +427,11 @@ logic        ex_cr_from_d1_q, ex_cr_lat_v_q;
 logic [3:0]  ex_cr_lat_val_q;
 // 1-FF exact-alignment freshness flag matching u_dcache.d1a_from_ex_q
 logic        d1_from_ex_q;
-// Speculative CQ older-op shift tags & CQ flush register
+// Speculative CQ older-op shift tags & pre-registered any_pre_cq_q
 logic        d1_pre_cq_q, d1b_pre_cq_q, d2_pre_cq_q, wb_pre_cq_q;
+(* dont_merge, maxfan = 16 *) logic any_pre_cq_q;
 (* dont_merge *) logic flush_cq_q;
-wire         any_pre_cq = d1_pre_cq_q | d1b_pre_cq_q | d2_pre_cq_q | wb_pre_cq_q;
+wire         any_pre_cq = any_pre_cq_q;
 // Registered Fast-IS -> EX 0-bubble forwarding FFs & dedicated EX EA FF (co-located to break 3-way physical tension!)
 logic        ex_fast_gpr_v_q, ex_fast_cr_v_q, ex_fast_ca_v_q, ex_fast_ov_v_q, ex_fast_lr_v_q, ex_fast_ctr_v_q;
 logic [5:0]  ex_fast_gpr_idx_q;
@@ -493,7 +494,7 @@ wb_commit_t  wr_q;
 (* preserve, dont_merge *) logic [4:0] wr_rf_fpr_rd_q;
 (* dont_merge *) logic flush_pipe_q;
 (* dont_merge *) logic flush_fe_q;
-(* dont_merge *) logic flush_dc_q;
+(* dont_merge, maxfan = 16 *) logic flush_dc_q;
 (* dont_merge *) logic flush_ex_q;
 (* dont_merge *) logic flush_spr_q;
 (* dont_merge *) logic early_flush_fe_q;
@@ -2117,19 +2118,23 @@ wire [5:0] ex_cap_hit_w = {
 	ex_fast_hit_w | ((ex_d2_cap_q[0] | ex_d2_cap_q[3]) & ~wb_stall_fast_q)
 };
 
-// 4-bank coarsened EX & IS clock enables (~100-125 FFs = 5-6 full LABs/bank) + 5 dedicated D2 capture ENAs
-(* keep *) logic [3:0] ex_en_g;
-(* keep *) logic [4:0] ex_cap_en_g;
-(* keep *) logic [3:0] is_en_g;
+// 4-bank coarsened EX clock enables + 3-bank IS LAB clock enables + 15 dedicated <=16-load IS DATA-mux leaf LUTs
+(* keep *) logic [3:0]  ex_en_g;
+(* keep *) logic [4:0]  ex_cap_en_g;
+(* keep *) logic [2:0]  is_en_g;
+(* keep *) logic [14:0] is_mux_en_g;
 logic [20:0] ex_en_b;
-logic [19:0] is_en_b;
+logic [10:0] is_en_b;
 always_comb begin
-	for (int g = 0; g < 4; g++) begin
+	for (int g = 0; g < 4; g++)
 		ex_en_g[g] = ex_free2_w | (ex_mem_d1_w & dc_ex_ready) | (ex_fast_hit_w & dc_d2_resp_valid) |
 		             (ex_mem_hit_w & dc_ex_ready & dc_d2_resp_valid);
+	for (int g = 0; g < 3; g++)
 		is_en_g[g] = is_go_free2_w | (is_go_mem_d1_w & dc_ex_ready) | (is_go_fast_hit_w & dc_d2_resp_valid) |
 		             (is_go_mem_hit_w & dc_ex_ready & dc_d2_resp_valid);
-	end
+	for (int m = 0; m < 15; m++)
+		is_mux_en_g[m] = is_go_free2_w | (is_go_mem_d1_w & dc_ex_ready) | (is_go_fast_hit_w & dc_d2_resp_valid) |
+		                 (is_go_mem_hit_w & dc_ex_ready & dc_d2_resp_valid);
 	for (int k = 0; k < 5; k++)
 		ex_cap_en_g[k] = ex_free2_w | (ex_mem_d1_w & dc_ex_ready) | (ex_cap_hit_w[k] & dc_d2_resp_valid) |
 		                 (ex_mem_hit_w & dc_ex_ready & dc_d2_resp_valid);
@@ -2137,7 +2142,8 @@ always_comb begin
 	for (int k = 0; k < 5; k++)  ex_en_b[12 + k] = ex_cap_en_g[k];
 	ex_en_b[17] = ex_cap_en_g[4];
 	for (int b = 18; b < 21; b++) ex_en_b[b] = ex_en_g[3];
-	for (int b = 0; b < 20; b++)  is_en_b[b] = is_en_g[b / 5];
+	for (int b = 0; b < 8; b++)   is_en_b[b] = is_en_g[b >> 2];
+	for (int b = 8; b < 11; b++)  is_en_b[b] = is_en_g[2];
 end
 wire is_load_en       = is_en_b[8];
 // 1-FF RF->IS skid handshake to u_id_rf: 100% severs u_dcache & IS from u_id_rf with 0 latency penalty!
@@ -3109,40 +3115,39 @@ always_ff @(posedge clk) begin
 		is_br_ctr_dec_q   <= in_br_ctr_dec_w;
 		is_br_fld_q       <= in_br_fld_w;
 	end
-	is_fop_a_q[31:0]  <= is_en_b[11] ? rf_snoop_fa[31:0]  : is_snoop_fa[31:0];
-	is_fop_a_q[63:32] <= is_en_b[12] ? rf_snoop_fa[63:32] : is_snoop_fa[63:32];
-	is_fop_b_q[31:0]  <= is_en_b[13] ? rf_snoop_fb[31:0]  : is_snoop_fb[31:0];
-	is_fop_b_q[63:32] <= is_en_b[14] ? rf_snoop_fb[63:32] : is_snoop_fb[63:32];
-	is_fop_c_q[31:0]  <= is_en_b[15] ? rf_snoop_fc[31:0]  : is_snoop_fc[31:0];
-	is_fop_c_q[63:32] <= is_en_b[16] ? rf_snoop_fc[63:32] : is_snoop_fc[63:32];
+	for (int s = 0; s < 4; s++) begin
+		is_fop_a_q[16*s +: 16] <= is_mux_en_g[s]     ? rf_snoop_fa[16*s +: 16] : is_snoop_fa[16*s +: 16];
+		is_fop_b_q[16*s +: 16] <= is_mux_en_g[4 + s] ? rf_snoop_fb[16*s +: 16] : is_snoop_fb[16*s +: 16];
+		is_fop_c_q[16*s +: 16] <= is_mux_en_g[8 + s] ? rf_snoop_fc[16*s +: 16] : is_snoop_fc[16*s +: 16];
+	end
 
-	// Pre-registered 1-bit IS GPR bypass match FFs (dedicated is_en_b[17..19] banks -> <=6 loads/LUT!)
-	is_ex_eq_a_q     <= is_en_b[17] ? rf_ex_eq_a_w     : is_ex_eq_a_w;
-	is_d1_eq_a_q     <= is_en_b[17] ? rf_d1_eq_a_w     : is_d1_eq_a_w;
-	is_d1_ld_eq_a_q  <= is_en_b[19] ? rf_d1_ld_eq_a_w  : is_d1_ld_eq_a_w;
-	is_d1b_eq_a_q    <= is_en_b[17] ? rf_d1b_eq_a_w    : is_d1b_eq_a_w;
-	is_d1b_ld_eq_a_q <= is_en_b[19] ? rf_d1b_ld_eq_a_w : is_d1b_ld_eq_a_w;
-	is_d2_eq_a_q     <= is_en_b[17] ? rf_d2_eq_a_w     : is_d2_eq_a_w;
-	is_d2_ld_eq_a_q  <= is_en_b[19] ? rf_d2_ld_eq_a_w  : is_d2_ld_eq_a_w;
-	is_wb0_eq_a_q    <= is_en_b[17] ? rf_wb0_eq_a_w    : is_wb0_eq_a_w;
-	is_wb1_eq_a_q    <= is_en_b[17] ? rf_wb1_eq_a_w    : is_wb1_eq_a_w;
+	// Pre-registered 1-bit IS GPR/FPR bypass match FFs (dedicated is_mux_en_g[12..14] leaf LUTs -> <=11 loads/LUT!)
+	is_ex_eq_a_q        <= is_mux_en_g[12] ? rf_ex_eq_a_w        : is_ex_eq_a_w;
+	is_d1_eq_a_q        <= is_mux_en_g[12] ? rf_d1_eq_a_w        : is_d1_eq_a_w;
+	is_d1_ld_eq_a_q     <= is_mux_en_g[14] ? rf_d1_ld_eq_a_w     : is_d1_ld_eq_a_w;
+	is_d1b_eq_a_q       <= is_mux_en_g[12] ? rf_d1b_eq_a_w       : is_d1b_eq_a_w;
+	is_d1b_ld_eq_a_q    <= is_mux_en_g[14] ? rf_d1b_ld_eq_a_w    : is_d1b_ld_eq_a_w;
+	is_d2_eq_a_q        <= is_mux_en_g[12] ? rf_d2_eq_a_w        : is_d2_eq_a_w;
+	is_d2_ld_eq_a_q     <= is_mux_en_g[14] ? rf_d2_ld_eq_a_w     : is_d2_ld_eq_a_w;
+	is_wb0_eq_a_q       <= is_mux_en_g[12] ? rf_wb0_eq_a_w       : is_wb0_eq_a_w;
+	is_wb1_eq_a_q       <= is_mux_en_g[12] ? rf_wb1_eq_a_w       : is_wb1_eq_a_w;
 
-	is_ex_eq_b_q     <= is_en_b[18] ? rf_ex_eq_b_w     : is_ex_eq_b_w;
-	is_d1_eq_b_q     <= is_en_b[18] ? rf_d1_eq_b_w     : is_d1_eq_b_w;
-	is_d1_ld_eq_b_q  <= is_en_b[19] ? rf_d1_ld_eq_b_w  : is_d1_ld_eq_b_w;
-	is_d1b_eq_b_q    <= is_en_b[18] ? rf_d1b_eq_b_w    : is_d1b_eq_b_w;
-	is_d1b_ld_eq_b_q <= is_en_b[19] ? rf_d1b_ld_eq_b_w : is_d1b_ld_eq_b_w;
-	is_d2_eq_b_q     <= is_en_b[18] ? rf_d2_eq_b_w     : is_d2_eq_b_w;
-	is_d2_ld_eq_b_q  <= is_en_b[19] ? rf_d2_ld_eq_b_w  : is_d2_ld_eq_b_w;
-	is_wb0_eq_b_q       <= is_en_b[18] ? rf_wb0_eq_b_w       : is_wb0_eq_b_w;
-	is_wb1_eq_b_q       <= is_en_b[18] ? rf_wb1_eq_b_w       : is_wb1_eq_b_w;
-	is_ex_gb_eq_a_q     <= is_en_b[17] ? rf_ex_gb_eq_a_w     : is_ex_gb_eq_a_w;
-	is_ex_gb_eq_b_q     <= is_en_b[18] ? rf_ex_gb_eq_b_w     : is_ex_gb_eq_b_w;
-	is_ex_gb_eq_c_q     <= is_en_b[19] ? rf_ex_gb_eq_c_w     : is_ex_gb_eq_c_w;
-	is_d1b_ld_eq_c_q    <= is_en_b[19] ? rf_d1b_ld_eq_c_w    : is_d1b_ld_eq_c_w;
-	is_d1b_fld_eq_any_q <= is_en_b[19] ? rf_d1b_fld_eq_any_w : is_d1b_fld_eq_any_w;
-	is_ex_fb_eq_q       <= is_en_b[19] ? rf_ex_fb_eq_w       : is_ex_fb_eq_w;
-	is_d1_fb_eq_q       <= is_en_b[19] ? rf_d1_fb_eq_w       : is_d1_fb_eq_w;
+	is_ex_eq_b_q        <= is_mux_en_g[13] ? rf_ex_eq_b_w        : is_ex_eq_b_w;
+	is_d1_eq_b_q        <= is_mux_en_g[13] ? rf_d1_eq_b_w        : is_d1_eq_b_w;
+	is_d1_ld_eq_b_q     <= is_mux_en_g[14] ? rf_d1_ld_eq_b_w     : is_d1_ld_eq_b_w;
+	is_d1b_eq_b_q       <= is_mux_en_g[13] ? rf_d1b_eq_b_w       : is_d1b_eq_b_w;
+	is_d1b_ld_eq_b_q    <= is_mux_en_g[14] ? rf_d1b_ld_eq_b_w    : is_d1b_ld_eq_b_w;
+	is_d2_eq_b_q        <= is_mux_en_g[13] ? rf_d2_eq_b_w        : is_d2_eq_b_w;
+	is_d2_ld_eq_b_q     <= is_mux_en_g[14] ? rf_d2_ld_eq_b_w     : is_d2_ld_eq_b_w;
+	is_wb0_eq_b_q       <= is_mux_en_g[13] ? rf_wb0_eq_b_w       : is_wb0_eq_b_w;
+	is_wb1_eq_b_q       <= is_mux_en_g[13] ? rf_wb1_eq_b_w       : is_wb1_eq_b_w;
+	is_ex_gb_eq_a_q     <= is_mux_en_g[12] ? rf_ex_gb_eq_a_w     : is_ex_gb_eq_a_w;
+	is_ex_gb_eq_b_q     <= is_mux_en_g[13] ? rf_ex_gb_eq_b_w     : is_ex_gb_eq_b_w;
+	is_ex_gb_eq_c_q     <= is_mux_en_g[14] ? rf_ex_gb_eq_c_w     : is_ex_gb_eq_c_w;
+	is_d1b_ld_eq_c_q    <= is_mux_en_g[14] ? rf_d1b_ld_eq_c_w    : is_d1b_ld_eq_c_w;
+	is_d1b_fld_eq_any_q <= is_mux_en_g[14] ? rf_d1b_fld_eq_any_w : is_d1b_fld_eq_any_w;
+	is_ex_fb_eq_q       <= is_mux_en_g[14] ? rf_ex_fb_eq_w       : is_ex_fb_eq_w;
+	is_d1_fb_eq_q       <= is_mux_en_g[14] ? rf_d1_fb_eq_w       : is_d1_fb_eq_w;
 end
 
 // =========================================================================
@@ -3187,6 +3192,7 @@ always_ff @(posedge clk) begin
 		d1b_pre_cq_q        <= 1'b0;
 		d2_pre_cq_q         <= 1'b0;
 		wb_pre_cq_q         <= 1'b0;
+		any_pre_cq_q        <= 1'b0;
 		flush_cq_q          <= 1'b0;
 		msr_fan_q           <= 32'h0000_0040;
 		msr_mem_dr_q        <= 1'b0;
@@ -3468,6 +3474,7 @@ always_ff @(posedge clk) begin
 			d1b_pre_cq_q      <= 1'b0;
 			d2_pre_cq_q       <= 1'b0;
 			wb_pre_cq_q       <= 1'b0;
+			any_pre_cq_q      <= 1'b0;
 			d2_is_mem_v_q     <= 1'b0;
 			d2_non_mem_v_q    <= 1'b0;
 			d2_is_mem_dc_q    <= 1'b0;
@@ -3619,15 +3626,21 @@ always_ff @(posedge clk) begin
 			// Speculative CQ older-op shift flags (stamps all live D1A..WB ops when pushing behind older faultable ops!)
 			begin : pre_cq_shift_blk
 				automatic logic cq_spec_stamp, d1_tag_cur, d1b_tag_cur, d2_tag_cur, wb_tag_cur;
+				automatic logic wb_pre_nxt, d2_pre_nxt, d1b_pre_nxt, d1_pre_nxt;
 				cq_spec_stamp = ex_fpu_cq_fire & ~fpu_cq_has_ops_q & older_faultable_cq_w;
 				d1_tag_cur    = d1_v  & (d1_pre_cq_q  | cq_spec_stamp);
 				d1b_tag_cur   = d1b_v & (d1b_pre_cq_q | cq_spec_stamp);
 				d2_tag_cur    = d2_v  & (d2_pre_cq_q  | cq_spec_stamp);
 				wb_tag_cur    = wb_v  & (wb_pre_cq_q  | cq_spec_stamp);
-				wb_pre_cq_q  <= wb_hold_q      ? wb_tag_cur  : (d2_advance ? d2_tag_cur : 1'b0);
-				d2_pre_cq_q  <= d2_slot_ready  ? d1b_tag_cur : d2_tag_cur;
-				d1b_pre_cq_q <= d1b_slot_ready ? d1_tag_cur  : d1b_tag_cur;
-				d1_pre_cq_q  <= d1_slot_ready  ? 1'b0        : d1_tag_cur;
+				wb_pre_nxt    = wb_hold_q      ? wb_tag_cur  : (d2_advance ? d2_tag_cur : 1'b0);
+				d2_pre_nxt    = d2_slot_ready  ? d1b_tag_cur : d2_tag_cur;
+				d1b_pre_nxt   = d1b_slot_ready ? d1_tag_cur  : d1b_tag_cur;
+				d1_pre_nxt    = d1_slot_ready  ? 1'b0        : d1_tag_cur;
+				wb_pre_cq_q  <= wb_pre_nxt;
+				d2_pre_cq_q  <= d2_pre_nxt;
+				d1b_pre_cq_q <= d1b_pre_nxt;
+				d1_pre_cq_q  <= d1_pre_nxt;
+				any_pre_cq_q <= wb_pre_nxt | d2_pre_nxt | d1b_pre_nxt | d1_pre_nxt;
 			end
 
 			// IS -> EX valid flags, D1A/D1B/D2 load-capture masks, D1A->EX CR & Fast-IS forwarding valid bits (killed on d1_early_redir!)
@@ -3888,6 +3901,9 @@ always_ff @(posedge clk) begin
 			$fatal(1, "ppc604_core: d1_early_redir asserted while d1b_slot_ready=0");
 		if (d1_early_redir & wb_redir_fast)
 			$fatal(1, "ppc604_core: simultaneous d1_early_redir and wb_redir_fast");
+		if (any_pre_cq_q != (d1_pre_cq_q | d1b_pre_cq_q | d2_pre_cq_q | wb_pre_cq_q))
+			$fatal(1, "ppc604_core: any_pre_cq_q mismatch got=%0b exp=%0b",
+			       any_pre_cq_q, (d1_pre_cq_q | d1b_pre_cq_q | d2_pre_cq_q | wb_pre_cq_q));
 		if (early_flush_ex_q & (wb_lfs_pend_q | (lfs_st != 2'd0)))
 			$fatal(1, "ppc604_core: early_flush_ex_q overlapped WB lfs denormal");
 		if ((ex_fast_gpr_v_q | ex_fast_cr_v_q | ex_fast_ca_v_q | ex_fast_ov_v_q | ex_fast_lr_v_q | ex_fast_ctr_v_q) & ~ex_v)
@@ -3978,7 +3994,7 @@ always_ff @(posedge clk) begin
 			$fatal(1, "ppc604_core: wb_valid_dc_q mismatch");
 		if ((d1_fwd_v & ~d1_v) | (d1b_fwd_v & ~d1b_v) | (d2_fwd_v & ~d2_v))
 			$fatal(1, "ppc604_core: fwd_v set without stage valid");
-		if (is_v & ~is_en_b[11] & wr_q.gpr_we1 &
+		if (is_v & ~is_mux_en_g[0] & wr_q.gpr_we1 &
 		    ((is_dec.ra_rd & ~(wb_fwd0_v & (wb_q.rd == is_dec.ra)) & ~(wb_fwd1_v & (wb_q.upd_ra == is_dec.ra)) &
 		      ~(wr_q.gpr_we0 & (wr_q.gpr_rd0 == is_dec.ra)) & (wr_q.gpr_rd1 == is_dec.ra) & (is_fop_a_q[31:0] != wr_q.gpr_wdata1)) |
 		     (is_use_b_q & ~(wb_fwd0_v & (wb_q.rd == is_dec.rb)) & ~(wb_fwd1_v & (wb_q.upd_ra == is_dec.rb)) &
