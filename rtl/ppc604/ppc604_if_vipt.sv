@@ -847,10 +847,15 @@ module ppc604_if_vipt
 	wire ans_done      = (ic_state == IC_ANS) & ~redir_valid & ~miss_kill & ~fill_snoop_hit;
 	wire is_isi_out    = if2_fast_isi | itlb_wait_isi;
 
-	// Replicated s1 -> s2 M10K output latch enables (FF-to-FF s2_stall, <= 1 LUT on M10K data)
-	wire s2_ce_ic = (((ic_state == IC_PIPE) & ~if2_stall) |
-	                                ((ic_state == IC_ITLB_WAIT) & ~inv_busy) |
-	                                (ic_state == IC_SYN_WAIT));
+	// Replicated s1 -> s2 M10K output latch enables (5-bank s2_ce_ic_b keeps each I-cache way local!)
+	(* keep *) logic [4:0] s2_ce_ic_b;
+	always_comb begin
+		for (int b = 0; b < 5; b++) begin
+			s2_ce_ic_b[b] = (((ic_state == IC_PIPE) & ~if2_stall) |
+			                 ((ic_state == IC_ITLB_WAIT) & ~inv_busy) |
+			                 (ic_state == IC_SYN_WAIT));
+		end
+	end
 	wire s2_ce_bp = ((ic_state == IC_PIPE) & ~if2_stall);
 
 	wire [19:0] s1_cmp_rpn   = (ic_state == IC_SYN_WAIT) ? miss_rpn : itlb_in.rpn;
@@ -911,8 +916,8 @@ module ppc604_if_vipt
 			if2_out_pkt_q.cf_tgt     <= btb_target;
 		end
 
-		if (s2_ce_ic) begin
-			for (int w = 0; w < WAYS; w++) begin
+		for (int w = 0; w < WAYS; w++) begin
+			if (s2_ce_ic_b[w]) begin
 				s2_tag_q[w]       <= ic_tag_q[w];
 				s2_word_q[w]      <= s1_wlsb_way_q[w] ? ic_odd_q[w] : ic_even_q[w];
 				s2_ic_teq_q[w][0] <= ic_tag_q[w].valid & (ic_tag_q[w].rpn[1:0] == s1_cmp_rpn[1:0]);
@@ -923,6 +928,8 @@ module ppc604_if_vipt
 				s2_ic_teq_q[w][5] <= (ic_tag_q[w].rpn[16:14] == s1_cmp_rpn[16:14]);
 				s2_ic_teq_q[w][6] <= (ic_tag_q[w].rpn[19:17] == s1_cmp_rpn[19:17]);
 			end
+		end
+		if (s2_ce_ic_b[4]) begin
 			s2_plru_q <= ic_plru_q;
 			if (ic_state != IC_SYN_WAIT) begin
 				s2_itlb            <= itlb_in;

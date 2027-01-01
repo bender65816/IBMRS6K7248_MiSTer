@@ -184,7 +184,7 @@ module ppc604_id_rf
 	logic        id_zero_uop;
 
 	// 1-Entry 0-latency ID -> RF skid buffer (severs all ID FFs & u_seq from rf_hazard)
-	logic        seq_skid_valid;
+	(* dont_merge, maxfan = 48 *) logic seq_skid_valid;
 	(* dont_merge *) logic seq_skid_v_ra_q, seq_skid_v_rb_q, seq_skid_v_rcd_q, seq_skid_v_fp_q;
 	if2_to_id_t  seq_skid_pkt;
 	logic [31:0] seq_skid_insn;
@@ -205,7 +205,7 @@ module ppc604_id_rf
 	logic        rf_illegal;
 	logic        rf_first;
 	logic        rf_last;
-	logic        rf_held;
+	(* dont_merge, maxfan = 48 *) logic rf_held;
 	logic [31:0] rf_held_a, rf_held_b, rf_held_c, rf_held_mask;
 	logic [63:0] rf_held_fa, rf_held_fb, rf_held_fc;
 
@@ -763,7 +763,7 @@ module ppc604_id_rf
 	                        wb_fp_c_lo ? wb_in.fpr_wdata[31:0]  : base_fpr_c[31:0]};
 
 	wire ex_slot_free = ~ex_valid_q | ex_ready;
-	logic [7:0] ex_slot_b;
+	(* keep *) logic [7:0] ex_slot_b;
 	always_comb begin
 		for (int b = 0; b < 8; b++) ex_slot_b[b] = ~ex_valid_q | ex_ready;
 	end
@@ -1112,8 +1112,8 @@ module ppc604_id_rf
 	endgenerate
 
 	assign rf_ready = rf_ce_ctl;
-	logic [3:0] rf_pay_b;
-	logic [3:0] rf_ctl_b;
+	(* keep *) logic [3:0] rf_pay_b;
+	(* keep *) logic [3:0] rf_ctl_b;
 	always_comb begin
 		for (int b = 0; b < 4; b++) begin
 			rf_pay_b[b] = rf_ce_pay;
@@ -1131,7 +1131,10 @@ module ppc604_id_rf
 	assign id_take      = id_valid & ~seq_skid_valid & ~id_hold_xer;
 	assign id_leave     = id_take & (id_last | ~id_dec_q.valid | id_pkt.isi_fault);
 	assign id_slot_free = ~id_valid | id_leave;
-	wire   id_ce        = id_slot_free;
+	(* keep *) logic [3:0] id_ce_b;
+	always_comb begin
+		for (int b = 0; b < 4; b++) id_ce_b[b] = ~id_valid | id_leave;
+	end
 
 	// Packed 3x64b EX-output operand snoop when AUTO_SCOREBOARD == 0 (saves 160 FFs & keeps held ex_pkt_q coherent with wb_in!)
 	generate
@@ -1225,28 +1228,34 @@ module ppc604_id_rf
 
 	// Pipeline Registers (100% reset-free wide data payloads)
 	always_ff @(posedge clk) begin
-		// ID Stage latch (100% isolated from rf_hazard)
-		if (id_ce) begin
+		// ID Stage latch (100% isolated from rf_hazard; 4-bank id_ce_b severs internal ID FFs from fq_ready)
+		if (id_ce_b[0]) begin
 			id_valid         <= id_in_valid;
 			id_pkt           <= id_in_pkt;
 			id_pkt.insn      <= 32'd0;
 			id_pkt.srr1_info <= id_in_pkt.srr1_info & 32'hF800_0000;
+		end
+		if (id_ce_b[1]) begin
 			id_insn          <= fq_insn_eff;
-			id_dec_q         <= fq_dec_fast;
 			id_seqk          <= fq_seqk_d;
 			id_is_str_q      <= fq_is_str_d;
 			id_is_upd_q      <= (fq_seqk_d == SEQ_UPDATE);
 			id_rd_s0_q       <= fq_rd_s0_d;
 			id_strx          <= fq_strx_d;
 			id_strx_rf_q     <= fq_strx_d;
-			id_ldux_rb    <= fq_ldux_rb_d;
-			id_upd_load   <= fq_upd_ld_d;
-			id_upd_store  <= fq_upd_st_d;
-			id_step_nz_q  <= 1'b0;
-			id_step_ge2_q <= 1'b0;
+			id_ldux_rb       <= fq_ldux_rb_d;
+			id_upd_load      <= fq_upd_ld_d;
+			id_upd_store     <= fq_upd_st_d;
+		end
+		if (id_ce_b[2]) begin
+			id_dec_q         <= fq_dec_fast;
+		end
+		if (id_ce_b[3]) begin
+			id_step_nz_q     <= 1'b0;
+			id_step_ge2_q    <= 1'b0;
 		end else if (id_seq_valid & id_take) begin
-			id_step_nz_q  <= 1'b1;
-			id_step_ge2_q <= id_step_nz_q;
+			id_step_nz_q     <= 1'b1;
+			id_step_ge2_q    <= id_step_nz_q;
 		end
 		// Step-1+ string/multi register counter (severed from id_ce / u_seq id_last)
 		if (id_take) begin
