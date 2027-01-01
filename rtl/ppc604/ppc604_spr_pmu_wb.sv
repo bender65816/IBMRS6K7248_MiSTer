@@ -381,15 +381,6 @@ always_comb begin
 		7'd1:    pmc1_inc = 2'd1;
 		7'd2:    pmc1_inc = pmu_ev_retired;
 		7'd3:    pmc1_inc = {1'b0, tb_bit_trans};
-		7'd4:    pmc1_inc = {1'b0, pmu_ev_dispatched};
-		7'd5:    pmc1_inc = {1'b0, pmu_ev_l1i_miss};
-		7'd6:    pmc1_inc = {1'b0, pmu_ev_dtlb_miss};
-		7'd7:    pmc1_inc = {1'b0, pmu_ev_br_mispred};
-		7'd8:    pmc1_inc = {1'b0, pmu_ev_lwarx};
-		7'd9:    pmc1_inc = {1'b0, pmu_ev_l1d_miss};
-		7'd10:   pmc1_inc = {1'b0, pmu_ev_l2_miss};
-		7'd11:   pmc1_inc = {1'b0, pmu_ev_stall};
-		7'd12:   pmc1_inc = {1'b0, pmu_ev_itlb_miss};
 		default: pmc1_inc = 2'd0;
 	endcase
 
@@ -397,16 +388,7 @@ always_comb begin
 		6'd1:    pmc2_inc = 2'd1;
 		6'd2:    pmc2_inc = pmu_ev_retired;
 		6'd3:    pmc2_inc = {1'b0, tb_bit_trans};
-		6'd4:    pmc2_inc = {1'b0, pmu_ev_dispatched};
 		6'd5:    pmc2_inc = {1'b0, pmu_ev_l1d_miss};
-		6'd6:    pmc2_inc = {1'b0, pmu_ev_itlb_miss};
-		6'd7:    pmc2_inc = {1'b0, pmu_ev_br_taken};
-		6'd8:    pmc2_inc = {1'b0, pmu_ev_l2_miss};
-		6'd9:    pmc2_inc = {1'b0, pmu_ev_br_mispred};
-		6'd10:   pmc2_inc = {1'b0, pmu_ev_stall};
-		6'd11:   pmc2_inc = {1'b0, pmu_ev_fpu_comp};
-		6'd12:   pmc2_inc = {1'b0, pmu_ev_l1i_miss};
-		6'd13:   pmc2_inc = {1'b0, pmu_ev_dtlb_miss};
 		default: pmc2_inc = 2'd0;
 	endcase
 
@@ -414,15 +396,7 @@ always_comb begin
 		5'd1:    pmc3_inc = 2'd1;
 		5'd2:    pmc3_inc = pmu_ev_retired;
 		5'd3:    pmc3_inc = {1'b0, tb_bit_trans};
-		5'd4:    pmc3_inc = {1'b0, pmu_ev_dispatched};
-		5'd5:    pmc3_inc = {1'b0, pmu_ev_l1i_miss};
-		5'd6:    pmc3_inc = {1'b0, pmu_ev_l1d_miss};
 		5'd7:    pmc3_inc = {1'b0, pmu_ev_l2_miss};
-		5'd8:    pmc3_inc = {1'b0, pmu_ev_br_mispred};
-		5'd9:    pmc3_inc = {1'b0, pmu_ev_stall};
-		5'd10:   pmc3_inc = {1'b0, pmu_ev_itlb_miss};
-		5'd11:   pmc3_inc = {1'b0, pmu_ev_dtlb_miss};
-		5'd12:   pmc3_inc = {1'b0, pmu_ev_fpu_comp};
 		default: pmc3_inc = 2'd0;
 	endcase
 
@@ -430,18 +404,15 @@ always_comb begin
 		5'd1:    pmc4_inc = 2'd1;
 		5'd2:    pmc4_inc = pmu_ev_retired;
 		5'd3:    pmc4_inc = {1'b0, tb_bit_trans};
-		5'd4:    pmc4_inc = {1'b0, pmu_ev_dispatched};
-		5'd5:    pmc4_inc = {1'b0, pmu_ev_l1d_miss};
-		5'd6:    pmc4_inc = {1'b0, pmu_ev_l2_miss};
 		5'd7:    pmc4_inc = {1'b0, pmu_ev_br_mispred};
-		5'd8:    pmc4_inc = {1'b0, pmu_ev_stall};
-		5'd9:    pmc4_inc = {1'b0, pmu_ev_l1i_miss};
-		5'd10:   pmc4_inc = {1'b0, pmu_ev_fpu_comp};
-		5'd11:   pmc4_inc = {1'b0, pmu_ev_itlb_miss};
-		5'd12:   pmc4_inc = {1'b0, pmu_ev_dtlb_miss};
 		default: pmc4_inc = 2'd0;
 	endcase
 end
+
+wire _unused_pmu_ev = &{1'b0,
+	pmu_ev_dispatched, pmu_ev_l1i_miss, pmu_ev_br_taken,
+	pmu_ev_itlb_miss, pmu_ev_dtlb_miss, pmu_ev_stall,
+	pmu_ev_fpu_comp, pmu_ev_lwarx};
 
 wire [31:0] pmc1_next = pmc1 + {30'd0, pmc1_cnt_en   ? pmc1_inc : 2'd0};
 wire [31:0] pmc2_next = pmc2 + {30'd0, pmc234_cnt_en ? pmc2_inc : 2'd0};

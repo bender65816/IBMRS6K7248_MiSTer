@@ -160,9 +160,12 @@ module ppc604_mmu #(
 	assign dtlb_q0 = tlbe_t'(dtlb_raw_q0);
 	assign dtlb_q1 = tlbe_t'(dtlb_raw_q1);
 
-	// 64-bit per-set LRU vectors with 1-cycle registered update (removes 64-FF fanout from M10K cone)
-	logic [TLB_SETS-1:0]   itlb_lru;
-	logic [TLB_SETS-1:0]   dtlb_lru;
+	// 64-entry x 1-bit reset-free SDP M10Ks for per-set ITLB/DTLB LRU hints (replaces 128 FFs + two 64:1 muxes)
+	(* ramstyle = "M10K, no_rw_check" *) logic itlb_lru_ram [0:TLB_SETS-1];
+	(* ramstyle = "M10K, no_rw_check" *) logic dtlb_lru_ram [0:TLB_SETS-1];
+	logic                  itlb_lru_q, dtlb_lru_q;
+	logic                  i_lru_coll_q, i_lru_coll_val_q;
+	logic                  d_lru_coll_q, d_lru_coll_val_q;
 	logic                  i_lru_we_q;
 	logic [TLB_IDXW-1:0]   i_lru_idx_q;
 	logic                  i_lru_val_q;
@@ -377,7 +380,7 @@ module ppc604_mmu #(
 		               (itlb_q1.tag  == if2_vpn_q[15:6]);
 
 		if2_lru_bit = (i_lru_we_q & (i_lru_idx_q == if2_vpn_q[5:0]))
-		              ? i_lru_val_q : itlb_lru[if2_vpn_q[5:0]];
+		              ? i_lru_val_q : (i_lru_coll_q ? i_lru_coll_val_q : itlb_lru_q);
 		if (~itlb_q0.valid)      if2_victim_way = 1'b0;
 		else if (~itlb_q1.valid) if2_victim_way = 1'b1;
 		else                     if2_victim_way = if2_lru_bit;
@@ -493,7 +496,7 @@ module ppc604_mmu #(
 		              (dtlb_q1.tag  == d1_vpn_q[15:6]);
 
 		d1_lru_bit    = (d_lru_we_q & (d_lru_idx_q == d1_vpn_q[5:0]))
-		                ? d_lru_val_q : dtlb_lru[d1_vpn_q[5:0]];
+		                ? d_lru_val_q : (d_lru_coll_q ? d_lru_coll_val_q : dtlb_lru_q);
 		d1_miss_way_c = ~dtlb_q0.valid ? 1'b0 : (~dtlb_q1.valid ? 1'b1 : d1_lru_bit);
 		d1_target_way = ~d1_tlb_hit0 & (d1_tlb_hit1 | d1_miss_way_c);
 
@@ -670,7 +673,16 @@ module ppc604_mmu #(
 	assign pmu_dtlb_miss = start_d_walk;
 	assign pmu_itlb_miss = start_i_walk;
 
-	// Reset-free datapath, LRU vector, pending-walk payload & walker working registers
+	wire                 i_lru_w_inst    = w_install_ok &  w_is_iside;
+	wire                 d_lru_w_inst    = w_install_ok & ~w_is_iside;
+	wire                 i_lru_ram_we    = i_lru_w_inst | i_lru_we_q;
+	wire [TLB_IDXW-1:0]  i_lru_ram_waddr = i_lru_w_inst ? w_vpn[5:0] : i_lru_idx_q;
+	wire                 i_lru_ram_wdata = i_lru_w_inst ? ~w_way     : i_lru_val_q;
+	wire                 d_lru_ram_we    = d_lru_w_inst | d_lru_we_q;
+	wire [TLB_IDXW-1:0]  d_lru_ram_waddr = d_lru_w_inst ? w_vpn[5:0] : d_lru_idx_q;
+	wire                 d_lru_ram_wdata = d_lru_w_inst ? ~w_way     : d_lru_val_q;
+
+	// Reset-free datapath, LRU M10K, pending-walk payload & walker working registers
 	always_ff @(posedge clk) begin
 		if (~if_flush) begin
 			if2_vpn_q <= if1_ea[31:12];
@@ -689,16 +701,17 @@ module ppc604_mmu #(
 		d_lru_idx_q <= d1_vpn_q[5:0];
 		d_lru_val_q <= d1_tlb_hit0;
 
-		if (i_lru_we_q)
-			itlb_lru[i_lru_idx_q] <= i_lru_val_q;
-		if (d_lru_we_q)
-			dtlb_lru[d_lru_idx_q] <= d_lru_val_q;
-		if (w_install_ok) begin
-			if (w_is_iside)
-				itlb_lru[w_vpn[5:0]] <= ~w_way;
-			else
-				dtlb_lru[w_vpn[5:0]] <= ~w_way;
-		end
+		if (i_lru_ram_we)
+			itlb_lru_ram[i_lru_ram_waddr] <= i_lru_ram_wdata;
+		itlb_lru_q       <= itlb_lru_ram[itlb_raddr];
+		i_lru_coll_q     <= i_lru_ram_we & (i_lru_ram_waddr == itlb_raddr);
+		i_lru_coll_val_q <= i_lru_ram_wdata;
+
+		if (d_lru_ram_we)
+			dtlb_lru_ram[d_lru_ram_waddr] <= d_lru_ram_wdata;
+		dtlb_lru_q       <= dtlb_lru_ram[dtlb_raddr];
+		d_lru_coll_q     <= d_lru_ram_we & (d_lru_ram_waddr == dtlb_raddr);
+		d_lru_coll_val_q <= d_lru_ram_wdata;
 
 		// Unconditional capture while pending latch is free severs M10K->need_walk from 90 payload FFs!
 		if (~iw_pend_v) begin
