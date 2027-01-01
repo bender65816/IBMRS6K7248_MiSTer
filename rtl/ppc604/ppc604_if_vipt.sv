@@ -328,10 +328,10 @@ module ppc604_if_vipt
 	logic        if2_out_valid_q;
 	if2_to_id_t  if2_out_pkt_q;
 
-	// 3-Entry Pure-FF Fetch Queue (discrete registers -> guaranteed 0 M10Ks & 0 MLABs!) + if2_out_pkt_q (4 total slots)
-	if2_to_id_t  fq_slot0_q, fq_slot1_q, fq_slot2_q;
-	logic [1:0]  fq_head;
-	logic [1:0]  fq_tail;
+	// 2-Entry Pure-FF Fetch Queue (discrete registers -> guaranteed 0 M10Ks & 0 MLABs!) + if2_out_pkt_q (3 total slots)
+	if2_to_id_t  fq_slot0_q, fq_slot1_q;
+	logic        fq_head;
+	logic        fq_tail;
 	logic [1:0]  fq_count;
 	logic        fq_mem_push;
 	logic        fq_mem_pop;
@@ -384,10 +384,10 @@ module ppc604_if_vipt
 	logic                    btb_clash0_q, btb_clash1_q;
 	logic                    itt_clash_q;
 
-	// 8-Entry Fully-Associative Pure-FF IF1 Micro-BTB (12-bit IF1 fast tag + full 30-bit s1 verify; ZERO if2 path!)
-	localparam int UBTB_N = 8;
+	// 4-Entry Fully-Associative Pure-FF IF1 Micro-BTB (12-bit IF1 fast tag + full 30-bit s1 verify; ZERO if2 path!)
+	localparam int UBTB_N = 4;
 	logic [UBTB_N-1:0]       ubtb_v_q, ubtb_tkn_q;
-	logic [2:0]              ubtb_rr_q;
+	logic [1:0]              ubtb_rr_q;
 	logic [29:0]             ubtb_pc_q  [0:UBTB_N-1];
 	logic [29:0]             ubtb_tgt_q [0:UBTB_N-1];
 	logic                    s1_ubtb_hit_q, s1_ubtb_tkn_q;
@@ -456,11 +456,11 @@ module ppc604_if_vipt
 	btb_meta_t               btb_new_meta, btb_new_meta_q;
 	logic [29:0]             btb_wtgt_data, btb_wtgt_data_q;
 
-	// RAS (8-entry 30-bit committed + speculative dual stack)
-	(* ramstyle = "logic" *) logic [31:2] ras_committed   [0:7];
-	(* ramstyle = "logic" *) logic [31:2] ras_speculative [0:7];
-	logic [2:0]  ras_cptr, ras_sptr;
-	logic [3:0]  ras_ccount, ras_scount;
+	// RAS (4-entry 30-bit committed + speculative dual stack)
+	(* ramstyle = "logic" *) logic [31:2] ras_committed   [0:3];
+	(* ramstyle = "logic" *) logic [31:2] ras_speculative [0:3];
+	logic [1:0]  ras_cptr, ras_sptr;
+	logic [2:0]  ras_ccount, ras_scount;
 	logic        ras_if2_call_q;
 	logic        ras_if2_ret_q;
 	logic [31:2] ras_if2_ret_pc_q;
@@ -479,15 +479,14 @@ module ppc604_if_vipt
 	logic [7:0]            itt_c_tag_q;
 	logic [29:0]           itt_c_tgt_q;
 
-	// 3-Entry Pure-FF Fetch Queue + if2_out_pkt_q (4 total slots; 0 M10Ks, hides bl/blr s1 bubbles across load stalls!)
+	// 2-Entry Pure-FF Fetch Queue + if2_out_pkt_q (3 total slots; 0 M10Ks, 1.0-IPC pop-bypass)
 	wire [2:0] fq_inflight = {1'b0, fq_count} + {2'd0, s1_valid} + {2'd0, if2_valid} + {2'd0, if2_out_valid_q};
-	wire       fq_full     = (fq_inflight >= 3'd4) & ~(fq_valid & fq_ready);
-	assign fq_out_hold = if2_out_valid_q & (fq_count == 2'd3);
+	wire       fq_full     = (fq_inflight >= 3'd3) & ~(fq_valid & fq_ready);
+	assign fq_out_hold = if2_out_valid_q & (fq_count == 2'd2);
 	assign fq_valid    = (fq_count != 2'd0) | if2_out_valid_q;
 	assign fq_pkt      = (fq_count == 2'd0) ? if2_out_pkt_q :
-	                     (fq_head  == 2'd0) ? fq_slot0_q    :
-	                     (fq_head  == 2'd1) ? fq_slot1_q    : fq_slot2_q;
-	assign fq_mem_push = if2_out_valid_q & (fq_count != 2'd3) & ((fq_count != 2'd0) | ~fq_ready);
+	                     (~fq_head)         ? fq_slot0_q    : fq_slot1_q;
+	assign fq_mem_push = if2_out_valid_q & (fq_count != 2'd2) & ((fq_count != 2'd0) | ~fq_ready);
 	assign fq_mem_pop  = (fq_count != 2'd0) & fq_ready;
 
 	// Snoop / icbi arbitration
@@ -518,11 +517,11 @@ module ppc604_if_vipt
 	// RAS committed & speculative top-of-stack
 	wire ras_push = br_upd.valid & br_upd.final_ok & ~br_upd.fault_kill & br_upd.br_taken & br_upd.br_lk;
 	wire ras_pop  = br_upd.valid & br_upd.final_ok & ~br_upd.fault_kill & br_upd.br_taken &
-	                (br_upd.br_kind == BR_LR) & ~br_upd.br_lk & ~br_upd.itt_hit & (ras_ccount != 4'd0);
-	wire [2:0] ras_cptr_next   = ras_push ? (ras_cptr + 3'd1) : ras_pop ? (ras_cptr - 3'd1) : ras_cptr;
-	wire [3:0] ras_ccount_next = ras_push ? ((ras_ccount == 4'd8) ? 4'd8 : (ras_ccount + 4'd1)) :
-	                             ras_pop  ? (ras_ccount - 4'd1) : ras_ccount;
-	wire [2:0]  ras_stop        = ras_sptr - 3'd1;
+	                (br_upd.br_kind == BR_LR) & ~br_upd.br_lk & ~br_upd.itt_hit & (ras_ccount != 3'd0);
+	wire [1:0] ras_cptr_next   = ras_push ? (ras_cptr + 2'd1) : ras_pop ? (ras_cptr - 2'd1) : ras_cptr;
+	wire [2:0] ras_ccount_next = ras_push ? ((ras_ccount == 3'd4) ? 3'd4 : (ras_ccount + 3'd1)) :
+	                             ras_pop  ? (ras_ccount - 3'd1) : ras_ccount;
+	wire [1:0]  ras_stop        = ras_sptr - 2'd1;
 	logic       ras_sync_q;
 	logic [29:0] ras_top_q;
 	wire [31:0] ras_read_target = {ras_top_q, 2'b00};
@@ -562,7 +561,7 @@ module ppc604_if_vipt
 	wire        btb_taken   = btb_hit0 ? s2_btb_meta0.count[1] : (btb_hit1_raw & s2_btb_meta1.count[1]);
 
 	wire        itt_match    = itt_read_valid & (&s2_itt_teq);
-	wire        ras_nonempty = (ras_scount != 4'd0);
+	wire        ras_nonempty = (ras_scount != 3'd0);
 	wire        pred_ras     = btb_is_ret & ~btb_itt & ras_nonempty;
 
 	// Pre-compute per-way predicted PC in parallel with 20-bit BTB tag compare (cuts 3 LUT levels)
@@ -1167,26 +1166,19 @@ module ppc604_if_vipt
 			default: ic_state <= IC_PIPE;
 		endcase
 
-		// 3-Entry Pure-FF Fetch Queue push / pop / flush (100% reset-free discrete registers -> 0 M10Ks!)
+		// 2-Entry Pure-FF Fetch Queue push / pop / flush (100% reset-free discrete registers -> 0 M10Ks!)
 		if (fq_mem_push & ~redir_valid) begin
-			case (fq_tail)
-				2'd0: begin
-					fq_slot0_q           <= if2_out_pkt_q;
-					fq_slot0_q.srr1_info <= if2_out_pkt_q.srr1_info & 32'hF800_0000;
-				end
-				2'd1: begin
-					fq_slot1_q           <= if2_out_pkt_q;
-					fq_slot1_q.srr1_info <= if2_out_pkt_q.srr1_info & 32'hF800_0000;
-				end
-				default: begin
-					fq_slot2_q           <= if2_out_pkt_q;
-					fq_slot2_q.srr1_info <= if2_out_pkt_q.srr1_info & 32'hF800_0000;
-				end
-			endcase
-			fq_tail <= (fq_tail == 2'd2) ? 2'd0 : (fq_tail + 2'd1);
+			if (~fq_tail) begin
+				fq_slot0_q           <= if2_out_pkt_q;
+				fq_slot0_q.srr1_info <= if2_out_pkt_q.srr1_info & 32'hF800_0000;
+			end else begin
+				fq_slot1_q           <= if2_out_pkt_q;
+				fq_slot1_q.srr1_info <= if2_out_pkt_q.srr1_info & 32'hF800_0000;
+			end
+			fq_tail <= ~fq_tail;
 		end
 		if (fq_mem_pop & ~redir_valid) begin
-			fq_head <= (fq_head == 2'd2) ? 2'd0 : (fq_head + 2'd1);
+			fq_head <= ~fq_head;
 		end
 		if (~redir_valid) begin
 			case ({fq_mem_push, fq_mem_pop})
@@ -1195,8 +1187,8 @@ module ppc604_if_vipt
 				default: ;
 			endcase
 		end else begin
-			fq_head  <= 2'd0;
-			fq_tail  <= 2'd0;
+			fq_head  <= 1'b0;
+			fq_tail  <= 1'b0;
 			fq_count <= 2'd0;
 		end
 
@@ -1220,11 +1212,11 @@ module ppc604_if_vipt
 			pc_f <= fill_snoop_hit ? if2_pc : if2_pred_pc;
 		end
 
-		// 8-entry fully-associative IF1 uBTB training & invalidation (ZERO if2 path into ubtb_pc/tgt_q!)
+		// 4-entry fully-associative IF1 uBTB training & invalidation (ZERO if2 path into ubtb_pc/tgt_q!)
 		if (reset | btb_sweep | fold_wrap | s1_ep_inc) begin
 			ubtb_v_q   <= '0;
 			ubtb_tkn_q <= '0;
-			if (reset) ubtb_rr_q <= 3'd0;
+			if (reset) ubtb_rr_q <= 2'd0;
 		end else if ((ic_state == IC_PIPE) & ~redir_valid & s1_valid) begin
 			if (s1_ubtb_elig) begin
 				if (s1_need_fixup) begin
@@ -1240,7 +1232,7 @@ module ppc604_if_vipt
 						ubtb_tkn_q[ubtb_rr_q] <= s1_ubtb_tkn_c;
 						ubtb_pc_q[ubtb_rr_q]  <= s1_pc_w;
 						ubtb_tgt_q[ubtb_rr_q] <= s1_pred_pc[31:2];
-						ubtb_rr_q             <= ubtb_rr_q + 3'd1;
+						ubtb_rr_q             <= ubtb_rr_q + 2'd1;
 					end
 				end
 			end else if (s1_ubtb_hit_q) begin
@@ -1263,8 +1255,8 @@ module ppc604_if_vipt
 			s2_did_s1_jump_q <= 1'b0;
 			miss_kill        <= 1'b0;
 			itlb_wait_cnt    <= 2'd0;
-			fq_head          <= 2'd0;
-			fq_tail          <= 2'd0;
+			fq_head          <= 1'b0;
+			fq_tail          <= 1'b0;
 			fq_count         <= 2'd0;
 			hit_plru_we_q    <= 1'b0;
 		end
@@ -1525,9 +1517,9 @@ module ppc604_if_vipt
 		ras_if2_call_q   <= ~reset & ~redir_valid & (if2_fast_hit | ans_done) & btb_taken & btb_is_call;
 		ras_if2_ret_q    <= ~reset & ~redir_valid & (if2_fast_hit | ans_done) & btb_taken & pred_ras;
 		ras_if2_ret_pc_q <= if2_pc4[31:2];
-		if (ras_sync_q)          ras_top_q <= ras_committed[ras_cptr - 3'd1];
+		if (ras_sync_q)          ras_top_q <= ras_committed[ras_cptr - 2'd1];
 		else if (ras_if2_call_q) ras_top_q <= ras_if2_ret_pc_q;
-		else if (ras_if2_ret_q)  ras_top_q <= ras_speculative[ras_sptr - 3'd2];
+		else if (ras_if2_ret_q)  ras_top_q <= ras_speculative[ras_sptr - 2'd2];
 		else                     ras_top_q <= ras_speculative[ras_stop];
 
 		if (ras_push) begin
@@ -1539,7 +1531,7 @@ module ppc604_if_vipt
 		if (redir_valid) begin
 			ras_sync_q <= 1'b1;
 		end else if (ras_sync_q) begin
-			for (int i = 0; i < 8; i++) begin
+			for (int i = 0; i < 4; i++) begin
 				ras_speculative[i] <= ras_committed[i];
 			end
 			ras_sptr   <= ras_cptr;
@@ -1547,18 +1539,18 @@ module ppc604_if_vipt
 			ras_sync_q <= 1'b0;
 		end else if (ras_if2_call_q) begin
 			ras_speculative[ras_sptr] <= ras_if2_ret_pc_q;
-			ras_sptr <= ras_sptr + 3'd1;
-			if (ras_scount != 4'd8) ras_scount <= ras_scount + 4'd1;
+			ras_sptr <= ras_sptr + 2'd1;
+			if (ras_scount != 3'd4) ras_scount <= ras_scount + 3'd1;
 		end else if (ras_if2_ret_q) begin
-			ras_sptr   <= ras_sptr - 3'd1;
-			ras_scount <= ras_scount - 4'd1;
+			ras_sptr   <= ras_sptr - 2'd1;
+			ras_scount <= ras_scount - 3'd1;
 		end
 
 		if (reset) begin
-			ras_cptr       <= 3'd0;
-			ras_sptr       <= 3'd0;
-			ras_ccount     <= 4'd0;
-			ras_scount     <= 4'd0;
+			ras_cptr       <= 2'd0;
+			ras_sptr       <= 2'd0;
+			ras_ccount     <= 3'd0;
+			ras_scount     <= 3'd0;
 			ras_sync_q     <= 1'b0;
 			ras_if2_call_q <= 1'b0;
 			ras_if2_ret_q  <= 1'b0;
@@ -1588,7 +1580,7 @@ module ppc604_if_vipt
 			if ((if2_fast_hit | ans_done) & if2_unc &
 			    ((btb_hit & btb_fold & ~btb_hit_cf & ~iabr_be_q) | (btb_hit_cf & ~iabr_be_q)))
 				$fatal(1, "ppc604_if_vipt: fold or cf emitted on uncached fetch");
-			if (fq_inflight > 3'd5)
+			if (fq_inflight > 3'd4)
 				$fatal(1, "ppc604_if_vipt: fq_inflight overflow (%0d)", fq_inflight);
 			if ((ic_state == IC_PIPE) & ~if2_stall & s1_valid & ~redir_valid &
 			    ~(if2_valid & (if2_need_fixup | if2_fast_isi))) begin
