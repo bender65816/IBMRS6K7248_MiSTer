@@ -611,6 +611,7 @@ module ppc604_dcache_vipt #(
 	(* dont_merge, maxfan = 16 *) logic [3:0] fsm_ptw_wsel_q;
 	logic [31:0]           fsm_ptw_rdata_q;
 	logic                  fsm_sb_pop_q;
+	logic                  fsm_mem_req_q;
 
 	// FSM working registers
 	(* maxfan = 8 *) logic [1:0] fsm_owner_q; // 0: D2 demand/cop, 1: SB miss/unc, 2: Snoop, 3: Background PF
@@ -1497,7 +1498,7 @@ module ppc604_dcache_vipt #(
 		mmu_d_is_ext  = ex_is_ext;
 
 		// Defaults: external buses
-		mem_req        = 1'b0;
+		mem_req        = fsm_mem_req_q;
 		mem_we         = 1'b0;
 		mem_line       = 1'b1;
 		mem_dcbz       = 1'b0;
@@ -1530,7 +1531,6 @@ module ppc604_dcache_vipt #(
 			end
 
 			state[B_WB_REQ]: begin
-				mem_req        = 1'b1;
 				mem_we         = 1'b1;
 				mem_line       = 1'b1;
 				mem_addr[11:2] = {fsm_cur_set_q[6:0], 3'b000};
@@ -1538,7 +1538,6 @@ module ppc604_dcache_vipt #(
 			end
 
 			state[B_FILL_REQ]: begin
-				mem_req        = 1'b1;
 				mem_we         = 1'b0;
 				mem_line       = 1'b1;
 				mem_addr[11:2] = {fsm_req_set_q[6:0], 3'b000};
@@ -1551,7 +1550,6 @@ module ppc604_dcache_vipt #(
 			end
 
 			state[B_UNC_REQ]: begin
-				mem_req        = 1'b1;
 				mem_we         = 1'b0;
 				mem_line       = 1'b0;
 				mem_addr[11:2] = {fsm_req_set_q[6:0], fsm_sb_dw_q, fsm_unc_lo_q};
@@ -1559,7 +1557,6 @@ module ppc604_dcache_vipt #(
 			end
 
 			state[B_SB_UNC_REQ]: begin
-				mem_req        = 1'b1;
 				mem_we         = 1'b1;
 				mem_line       = 1'b0;
 				mem_addr[11:2] = {fsm_req_set_q[6:0], fsm_sb_dw_q, fsm_unc_lo_q};
@@ -1586,7 +1583,6 @@ module ppc604_dcache_vipt #(
 			end
 
 			state[B_PTW_MEM]: begin
-				mem_req        = 1'b1;
 				mem_we         = ptw_we;
 				mem_line       = 1'b0;
 				mem_addr[11:2] = ptw_addr[11:2];
@@ -1650,10 +1646,35 @@ module ppc604_dcache_vipt #(
 
 	wire [28:0]            d1b_pa_dw_cam_c = {d1b_mmu_rpn_q, d1b_cam_ea_lo_q};
 	wire                   d1b_ci_cam_c    = d1b_mmu_wimg_q[2];
-	wire    cam_eq_d2_hi_c  = (d2_pa_dw[28:14]      == d1b_pa_dw_cam_c[28:14]);
-	wire    cam_eq_d2_lo_c  = ~d1b_ci_cam_c & (d2_pa_dw[13:0]      == d1b_pa_dw_cam_c[13:0]);
-	wire    cam_eq_p0_hi_c  = (p0_st_pa_dw_q[28:14] == d1b_pa_dw_cam_c[28:14]);
-	wire    cam_eq_p0_lo_c  = ~d1b_ci_cam_c & (p0_st_pa_dw_q[13:0] == d1b_pa_dw_cam_c[13:0]);
+	wire                   cam_eq_d2_hi_c;
+	wire                   cam_eq_d2_lo_c;
+	wire                   cam_eq_p0_hi_c;
+	wire                   cam_eq_p0_lo_c;
+	wire [9:0]             d2_cam_chk_in = {
+		~d1b_ci_cam_c & (d2_pa_dw[28:27] == d1b_pa_dw_cam_c[28:27]),
+		(d2_pa_dw[26:24] == d1b_pa_dw_cam_c[26:24]),
+		(d2_pa_dw[23:21] == d1b_pa_dw_cam_c[23:21]),
+		(d2_pa_dw[20:18] == d1b_pa_dw_cam_c[20:18]),
+		(d2_pa_dw[17:15] == d1b_pa_dw_cam_c[17:15]),
+		(d2_pa_dw[14:12] == d1b_pa_dw_cam_c[14:12]),
+		(d2_pa_dw[11:9]  == d1b_pa_dw_cam_c[11:9]),
+		(d2_pa_dw[8:6]   == d1b_pa_dw_cam_c[8:6]),
+		(d2_pa_dw[5:3]   == d1b_pa_dw_cam_c[5:3]),
+		(d2_pa_dw[2:0]   == d1b_pa_dw_cam_c[2:0])
+	};
+	wire [9:0]             p0_cam_chk_in = {
+		~d1b_ci_cam_c & (p0_st_pa_dw_q[28:27] == d1b_pa_dw_cam_c[28:27]),
+		(p0_st_pa_dw_q[26:24] == d1b_pa_dw_cam_c[26:24]),
+		(p0_st_pa_dw_q[23:21] == d1b_pa_dw_cam_c[23:21]),
+		(p0_st_pa_dw_q[20:18] == d1b_pa_dw_cam_c[20:18]),
+		(p0_st_pa_dw_q[17:15] == d1b_pa_dw_cam_c[17:15]),
+		(p0_st_pa_dw_q[14:12] == d1b_pa_dw_cam_c[14:12]),
+		(p0_st_pa_dw_q[11:9]  == d1b_pa_dw_cam_c[11:9]),
+		(p0_st_pa_dw_q[8:6]   == d1b_pa_dw_cam_c[8:6]),
+		(p0_st_pa_dw_q[5:3]   == d1b_pa_dw_cam_c[5:3]),
+		(p0_st_pa_dw_q[2:0]   == d1b_pa_dw_cam_c[2:0])
+	};
+	wire [9:0]             d2_cam_chk_w, p0_cam_chk_w;
 	wire [SB_SLOTS-1:0] cam_eq_sb_hi_c;
 	wire [SB_SLOTS-1:0] cam_eq_sb_lo_c;
 	wire [SB_SLOTS-1:0] cam_base_pa_c;
@@ -1664,6 +1685,30 @@ module ppc604_dcache_vipt #(
 	wire [7:0]          cam_push_d2_be_c = {8{cam_eq_d2_hi_c & cam_eq_d2_lo_c}} & d2_st_dw_be_q;
 	wire [7:0]          cam_push_p0_be_c = {8{cam_eq_p0_hi_c & cam_eq_p0_lo_c}} & p0_st_be_q;
 	generate
+		for (gw = 0; gw < 10; gw++) begin : g_cam_d2_p0_leaf
+`ifdef VERILATOR
+			assign d2_cam_chk_w[gw] = d2_cam_chk_in[gw];
+			assign p0_cam_chk_w[gw] = p0_cam_chk_in[gw];
+`else
+			lcell u_d2_cam_lc (.in(d2_cam_chk_in[gw]), .out(d2_cam_chk_w[gw]));
+			lcell u_p0_cam_lc (.in(p0_cam_chk_in[gw]), .out(p0_cam_chk_w[gw]));
+`endif
+		end
+		wire d2_cam_hi_in = &d2_cam_chk_w[9:5];
+		wire d2_cam_lo_in = &d2_cam_chk_w[4:0];
+		wire p0_cam_hi_in = &p0_cam_chk_w[9:5];
+		wire p0_cam_lo_in = &p0_cam_chk_w[4:0];
+`ifdef VERILATOR
+		assign cam_eq_d2_hi_c = d2_cam_hi_in;
+		assign cam_eq_d2_lo_c = d2_cam_lo_in;
+		assign cam_eq_p0_hi_c = p0_cam_hi_in;
+		assign cam_eq_p0_lo_c = p0_cam_lo_in;
+`else
+		lcell u_d2_cam_hi_lc (.in(d2_cam_hi_in), .out(cam_eq_d2_hi_c));
+		lcell u_d2_cam_lo_lc (.in(d2_cam_lo_in), .out(cam_eq_d2_lo_c));
+		lcell u_p0_cam_hi_lc (.in(p0_cam_hi_in), .out(cam_eq_p0_hi_c));
+		lcell u_p0_cam_lo_lc (.in(p0_cam_lo_in), .out(cam_eq_p0_lo_c));
+`endif
 		for (gw = 0; gw < SB_SLOTS; gw++) begin : g_cam_sb_eq
 			wire [9:0] cam_chk_in = {
 				sb_valid_q[gw] & ~d1b_ci_cam_c & (sb_pa_dw_q[gw][28:27] == d1b_pa_dw_cam_c[28:27]),
@@ -2383,6 +2428,7 @@ module ppc604_dcache_vipt #(
 			fsm_ptw_ack_q       <= 1'b0;
 			fsm_ptw_wsel_q      <= 4'b0000;
 			fsm_sb_pop_q        <= 1'b0;
+			fsm_mem_req_q       <= 1'b0;
 			d2_valid_q          <= 1'b0;
 			d2_pass2_q          <= 1'b0;
 			d2_data_stale_q     <= 1'b0;
@@ -2690,6 +2736,7 @@ module ppc604_dcache_vipt #(
 			// Cache, Store-Buffer Drain, Snoop, PTW & Prefetch One-Hot FSM
 			// Every arm explicitly assigns `state` so `state_ena == 1'b1` (0-LUT ENA!)
 			// -----------------------------------------------------------------
+			fsm_mem_req_q <= 1'b0;
 			unique case (1'b1)
 				state[B_SWEEP]: begin
 					if (sweep_idx_q == 8'(SETS - 1)) begin
@@ -2728,6 +2775,7 @@ module ppc604_dcache_vipt #(
 						if (sb_unc_q[sb_head]) begin
 							fsm_snoop_set2_q <= mode_604e & hid0_dce;
 							state            <= hid0_dce ? S_SB_LOOK : S_SB_UNC_REQ;
+							fsm_mem_req_q    <= ~hid0_dce;
 						end else begin
 							fsm_snoop_set2_q <= mode_604e;
 							state            <= S_SB_LOOK;
@@ -2754,7 +2802,8 @@ module ppc604_dcache_vipt #(
 							if (~d2_mmu_valid_q | d2_mmu_miss_q) begin
 								state <= S_MMU_WAIT;
 							end else if (d2_is_word & d2_is_unc) begin
-								state <= S_UNC_REQ;
+								state         <= S_UNC_REQ;
+								fsm_mem_req_q <= 1'b1;
 							end else if (d2_is_icbi_q) begin
 								state <= S_ICBI_REQ;
 							end else if (d2_fsm_zero_q & d2_eff_hit) begin
@@ -2813,7 +2862,8 @@ module ppc604_dcache_vipt #(
 						end else if (d2_op_q.cop == COP_ZERO) begin
 							state <= S_ZERO_WR;
 						end else begin
-							state <= S_FILL_REQ;
+							state         <= S_FILL_REQ;
+							fsm_mem_req_q <= 1'b1;
 						end
 					end
 				end
@@ -2908,7 +2958,8 @@ module ppc604_dcache_vipt #(
 						end
 					end else begin
 						if (fsm_owner_q == 2'd3) begin
-							state <= fsm_after_wb_fill_q ? S_WB_RD : S_FILL_REQ;
+							state         <= fsm_after_wb_fill_q ? S_WB_RD : S_FILL_REQ;
+							fsm_mem_req_q <= ~fsm_after_wb_fill_q;
 						end else if (d2_op_q.cop == COP_ZERO) begin
 							fsm_way_q <= fsm_d2_vic_way_q;
 							if (fsm_d2_vic_dirty_q) begin
@@ -2923,7 +2974,8 @@ module ppc604_dcache_vipt #(
 								fsm_after_wb_fill_q <= 1'b1;
 								state               <= S_WB_RD;
 							end else begin
-								state <= S_FILL_REQ;
+								state         <= S_FILL_REQ;
+								fsm_mem_req_q <= 1'b1;
 							end
 						end else begin
 							d2_data_stale_q <= 1'b0;
@@ -2939,9 +2991,10 @@ module ppc604_dcache_vipt #(
 							wb_rd_done_q <= 1'b1;
 						state <= S_WB_RD;
 					end else begin
-						wb_rd_capt_q <= 1'b0;
-						wb_rd_done_q <= 1'b0;
-						state        <= S_WB_REQ;
+						wb_rd_capt_q  <= 1'b0;
+						wb_rd_done_q  <= 1'b0;
+						state         <= S_WB_REQ;
+						fsm_mem_req_q <= 1'b1;
 					end
 				end
 
@@ -2960,7 +3013,8 @@ module ppc604_dcache_vipt #(
 							end else begin
 								if (fsm_owner_q == 2'd0)
 									fsm_way_q <= fsm_d2_vic_way_q;
-								state <= S_FILL_REQ;
+								state         <= S_FILL_REQ;
+								fsm_mem_req_q <= 1'b1;
 							end
 						end else if (fsm_after_wb_zero_q) begin
 							fsm_after_wb_zero_q <= 1'b0;
@@ -2972,12 +3026,14 @@ module ppc604_dcache_vipt #(
 							state <= S_IDLE;
 						end
 					end else begin
-						state <= S_WB_REQ;
+						state         <= S_WB_REQ;
+						fsm_mem_req_q <= 1'b1;
 					end
 				end
 
 				state[B_FILL_REQ]: begin
-					state <= mem_ack ? S_FILL_WR : S_FILL_REQ;
+					state         <= mem_ack ? S_FILL_WR : S_FILL_REQ;
+					fsm_mem_req_q <= ~mem_ack;
 				end
 
 				state[B_FILL_WR]: begin
@@ -3003,8 +3059,9 @@ module ppc604_dcache_vipt #(
 				state[B_UNC_REQ]: begin
 					if (mem_ack) begin
 						if (~fsm_unc_lo_q & ~fsm_unc_no_lo_q) begin
-							fsm_unc_lo_q <= 1'b1;
-							state        <= S_UNC_REQ;
+							fsm_unc_lo_q  <= 1'b1;
+							state         <= S_UNC_REQ;
+							fsm_mem_req_q <= 1'b1;
 						end else begin
 							d2_data_stale_q  <= 1'b0;
 							d2_hit_ovr_en_q  <= 1'b1;
@@ -3012,7 +3069,8 @@ module ppc604_dcache_vipt #(
 							state            <= S_IDLE;
 						end
 					end else begin
-						state <= S_UNC_REQ;
+						state         <= S_UNC_REQ;
+						fsm_mem_req_q <= 1'b1;
 					end
 				end
 
@@ -3035,8 +3093,9 @@ module ppc604_dcache_vipt #(
 						state            <= S_SB_LOOK;
 					end else if (sb_unc_q[sb_head] | ~hid0_dce | hid0_dlock |
 					             (snoop_req & snoop_we & ({fsm_rpn_q, fsm_req_set_q[6:0]} == snoop_addr))) begin
-						fsm_unc_lo_q <= (fsm_sb_be_q[7:4] == 4'b0000);
-						state        <= S_SB_UNC_REQ;
+						fsm_unc_lo_q  <= (fsm_sb_be_q[7:4] == 4'b0000);
+						state         <= S_SB_UNC_REQ;
+						fsm_mem_req_q <= 1'b1;
 					end else if (fsm_cur_set_q[7] != fsm_req_set_q[7]) begin
 						state <= S_SB_LOOK;
 					end else begin
@@ -3045,7 +3104,8 @@ module ppc604_dcache_vipt #(
 							fsm_after_wb_fill_q <= 1'b1;
 							state               <= S_WB_RD;
 						end else begin
-							state <= S_FILL_REQ;
+							state         <= S_FILL_REQ;
+							fsm_mem_req_q <= 1'b1;
 						end
 					end
 				end
@@ -3053,13 +3113,15 @@ module ppc604_dcache_vipt #(
 				state[B_SB_UNC_REQ]: begin
 					if (mem_ack) begin
 						if (~fsm_unc_lo_q & ~fsm_sb_no_lo_q) begin
-							fsm_unc_lo_q <= 1'b1;
-							state        <= S_SB_UNC_REQ;
+							fsm_unc_lo_q  <= 1'b1;
+							state         <= S_SB_UNC_REQ;
+							fsm_mem_req_q <= 1'b1;
 						end else begin
 							state <= S_IDLE;
 						end
 					end else begin
-						state <= S_SB_UNC_REQ;
+						state         <= S_SB_UNC_REQ;
+						fsm_mem_req_q <= 1'b1;
 					end
 				end
 
@@ -3117,7 +3179,8 @@ module ppc604_dcache_vipt #(
 						fsm_snoop_set2_q <= 1'b0;
 						state            <= S_PTW_LOOK;
 					end else begin
-						state <= S_PTW_MEM;
+						state         <= S_PTW_MEM;
+						fsm_mem_req_q <= 1'b1;
 					end
 				end
 
@@ -3131,7 +3194,8 @@ module ppc604_dcache_vipt #(
 						fsm_sb_pop_q     <= 1'b0;
 						state            <= S_FSM_WR;
 					end else begin
-						state <= S_PTW_MEM;
+						state         <= S_PTW_MEM;
+						fsm_mem_req_q <= 1'b1;
 					end
 				end
 
@@ -3151,7 +3215,8 @@ module ppc604_dcache_vipt #(
 							fsm_after_wb_fill_q <= 1'b1;
 							state               <= S_WB_RD;
 						end else begin
-							state <= S_FILL_REQ;
+							state         <= S_FILL_REQ;
+							fsm_mem_req_q <= 1'b1;
 						end
 					end
 				end
@@ -3169,6 +3234,9 @@ module ppc604_dcache_vipt #(
 					fsm_ptw_wsel_q   <= 4'b0000;
 					fsm_sb_pop_q     <= 1'b0;
 					state            <= fsm_next_state_q;
+					fsm_mem_req_q    <= fsm_next_state_q[B_FILL_REQ] | fsm_next_state_q[B_WB_REQ] |
+					                    fsm_next_state_q[B_UNC_REQ]  | fsm_next_state_q[B_SB_UNC_REQ] |
+					                    fsm_next_state_q[B_PTW_MEM];
 				end
 
 				default: state <= S_IDLE;
@@ -3388,6 +3456,8 @@ module ppc604_dcache_vipt #(
 			$fatal(1, "fsm_ptw_ack_q high outside S_FSM_WR!");
 		if (~reset & (fsm_ptw_wsel_q != {4{state[B_FSM_WR] & fsm_ptw_ack_q}}))
 			$fatal(1, "fsm_ptw_wsel_q mismatch!");
+		if (~reset & (fsm_mem_req_q != (state[B_FILL_REQ] | state[B_WB_REQ] | state[B_UNC_REQ] | state[B_SB_UNC_REQ] | state[B_PTW_MEM])))
+			$fatal(1, "fsm_mem_req_q mismatch! q=%0b state=%0h", fsm_mem_req_q, state);
 		if (~reset & ((state[B_WB_REQ] & fsm_after_wb_fill_q) | state[B_SB_RES] | state[B_PF_RES]) &
 		    (fsm_cur_set_q[6:0] != fsm_req_set_q[6:0]))
 			$fatal(1, "fsm_cur_set_q[6:0] diverged from fsm_req_set_q[6:0]!");
@@ -3436,6 +3506,10 @@ module ppc604_dcache_vipt #(
 		if (~reset & d1b_step_to_d2 & do_pop_fsm_c)
 			$fatal(1, "d1b_step_to_d2 overlapped do_pop_fsm_c!");
 		if (~reset & d1b_valid_q) begin
+			if ((cam_eq_d2_hi_c & cam_eq_d2_lo_c) != (~d1b_ci_cam_c & (d2_pa_dw == d1b_pa_dw_cam_c)))
+				$fatal(1, "cam_eq_d2 2-LUT tree mismatch");
+			if ((cam_eq_p0_hi_c & cam_eq_p0_lo_c) != (~d1b_ci_cam_c & (p0_st_pa_dw_q == d1b_pa_dw_cam_c)))
+				$fatal(1, "cam_eq_p0 2-LUT tree mismatch");
 			for (int i = 0; i < SB_SLOTS; i++) begin
 				if (cam_base_pa_c[i] != (sb_valid_q[i] & ~d1b_ci_cam_c & (sb_pa_dw_q[i] == d1b_pa_dw_cam_c)))
 					$fatal(1, "cam_base_pa_c 2-LUT tree mismatch on slot %0d", i);

@@ -255,6 +255,7 @@ module ppc604_if_vipt
 	inv_state_t inv_state;
 
 	(* altera_attribute = "-name AUTO_CLOCK_ENABLE_RECOGNITION OFF" *) logic [31:0] pc_f;
+	(* preserve, dont_merge, altera_attribute = "-name AUTO_CLOCK_ENABLE_RECOGNITION OFF" *) logic [11:0] pc_f_ubtb_q;
 	logic [7:0]  sweep_idx;
 	logic        inval_pend;
 
@@ -644,7 +645,7 @@ module ppc604_if_vipt
 		if1_ubtb_tgt = 30'd0;
 		if1_ubtb_hi  = 18'd0;
 		for (int k = 0; k < UBTB_N; k++) begin
-			if1_ubtb_m[k] = ubtb_v_q[k] & (ubtb_pc_q[k][11:0] == pc_f[13:2]);
+			if1_ubtb_m[k] = ubtb_v_q[k] & (ubtb_pc_q[k][11:0] == pc_f_ubtb_q);
 			s2_ubtb_m[k]  = ubtb_v_q[k] & (ubtb_pc_q[k] == if2_pc[31:2]);
 			if (if1_ubtb_m[k]) begin
 				if1_ubtb_tgt |= ubtb_tgt_q[k];
@@ -1274,7 +1275,8 @@ module ppc604_if_vipt
 		end
 
 		// Next PC update (outer 2:1 if2_stall mux directly to pc_f.D with ENA=VCC)
-		pc_f <= if2_stall ? pc_next_stall : pc_next_nostall;
+		pc_f        <= if2_stall ? pc_next_stall       : pc_next_nostall;
+		pc_f_ubtb_q <= if2_stall ? pc_next_stall[13:2] : pc_next_nostall[13:2];
 
 		// 2-entry fully-associative IF1 uBTB training in s2 (100% pure FF-to-FF; ZERO s1 M10K path!)
 		if (reset | btb_sweep | fold_wrap | s1_ep_inc) begin
@@ -1640,6 +1642,8 @@ module ppc604_if_vipt
 				       {ras_top_q, 2'b00}, {ras_speculative[ras_stop], 2'b00}, ras_sync_q);
 		end
 		if (~reset) begin
+			if (pc_f_ubtb_q != pc_f[13:2])
+				$fatal(1, "ppc604_if_vipt: pc_f_ubtb_q (%03x) != pc_f[13:2] (%03x)", pc_f_ubtb_q, pc_f[13:2]);
 			if (btb_hit0 & btb_hit1)
 				$fatal(1, "ppc604_if_vipt: simultaneous btb_hit0 and btb_hit1");
 			if (btb_sweep & (btb_hit0 | btb_hit1))

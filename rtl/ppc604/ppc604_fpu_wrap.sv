@@ -1618,11 +1618,9 @@ always_ff @(posedge clk) begin
 		add_need_comp_q <= add_need_comp_w;
 		r_sign          <= add_need_comp_w ? s_z : s_p;
 		r_sticky        <= zst;
-		if (b1_skip_add2) begin
-			lz_q    <= ~eff_sub ? add_lz_eff       : (add_plz + 8'd1);
-			lz_sh_q <= ~eff_sub ? add_lz_eff[5:0]  : (add_plz[5:0] + 6'd1);
-			rzero_q <= 1'b0;
-		end
+		lz_q            <= ~eff_sub ? add_lz_eff      : (add_plz + 8'd1);
+		lz_sh_q         <= ~eff_sub ? add_lz_eff[5:0] : (add_plz[5:0] + 6'd1);
+		rzero_q         <= 1'b0;
 	end
 
 	if (bstate == B_ADD2) begin

@@ -266,8 +266,10 @@ logic                 plru_we_q;
 logic [2:0]           plru_wd_q;
 logic [2:0]           plru_q;
 
-(* dont_merge, maxfan = 16 *) logic [DADDRW-1:0] data_raddr_q;
-(* dont_merge, maxfan = 16 *) logic [DADDRW-1:0] data_waddr_q;
+logic [DADDRW-1:0] data_raddr_q;
+logic [DADDRW-1:0] data_waddr_q;
+(* preserve, dont_merge *) logic [DADDRW-1:0] data_raddr_m10k_q [WAYS][2];
+(* preserve, dont_merge *) logic [DADDRW-1:0] data_waddr_m10k_q [WAYS][2];
 logic [WAYS-1:0]      data_way_we_q;
 logic [15:0]          data_bwe_q;
 logic [127:0]         data_wd_q;
@@ -287,10 +289,10 @@ generate
 		for (gb = 0; gb < 16; gb++) begin : gen_byte
 			IBMRS6K7248_l2_data_byte #(.ADDRW(DADDRW)) u_data (
 				.clk   (clk),
-				.raddr (data_raddr_q),
+				.raddr (data_raddr_m10k_q[gw][gb >> 3]),
 				.q     (data_q[gw][8 * gb +: 8]),
 				.we    (data_way_we_q[gw] && data_bwe_q[gb]),
-				.waddr (data_waddr_q),
+				.waddr (data_waddr_m10k_q[gw][gb >> 3]),
 				.d     (data_wd_q[8 * gb +: 8])
 			);
 		end
@@ -441,9 +443,13 @@ logic [23:0]          pf_line;          // {tag[TAGW-1:0], set[SETS_LOG2-1:0]}
 wire [SETS_LOG2-1:0] r_set      = r_addr[SETS_LOG2 + 4 : 5];
 wire                 tag_busy_w = (|tag_we_q) || plru_we_q;
 
+logic                 c_ack_int_q;
+(* preserve, dont_merge *) logic c_ack_cpu_q;
+assign c_ack = c_ack_cpu_q;
+
 // Idle arbitration priorities
 wire snp_l2_ready = snp_active && l1_snp_done;
-wire can_take_cpu = l2_ready && !io_busy && !c_ack && !snp_l2_ready && c_req;
+wire can_take_cpu = l2_ready && !io_busy && !c_ack_int_q && !snp_l2_ready && c_req;
 wire can_take_dma = l2_ready && !snp_active && !snoop_req && !snoop_ack && !dma_ack && dma_req;
 wire can_take_fl  = l2_ready && !snp_active && !snoop_req && !dma_req && !io_busy && (flush_pend || inval_pend);
 wire can_take_pf  = l2_ready && l2_enable && !snp_active && !snoop_req && !dma_req &&
@@ -605,7 +611,8 @@ wire [14:0] pf_next_low    = cur_full_line[14:0] + 15'd1;
 wire [23:0] pf_next_line   = {cur_full_line[23:15], pf_next_low};
 
 always_ff @(posedge clk) begin
-	c_ack         <= 1'b0;
+	c_ack_int_q   <= 1'b0;
+	c_ack_cpu_q   <= 1'b0;
 	snoop_ack     <= 1'b0;
 	dma_ack       <= 1'b0;
 	flush_all_ack <= 1'b0;
@@ -635,10 +642,11 @@ always_ff @(posedge clk) begin
 
 	// Decoupled MMIO bypass completion
 	if (io_busy && io_ack) begin
-		io_req   <= 1'b0;
-		io_busy  <= 1'b0;
-		c_rsrc_q <= RSRC_IO;
-		c_ack    <= 1'b1;
+		io_req      <= 1'b0;
+		io_busy     <= 1'b0;
+		c_rsrc_q    <= RSRC_IO;
+		c_ack_int_q <= 1'b1;
+		c_ack_cpu_q <= 1'b1;
 	end
 
 	// Capture external snoop_req immediately and launch upstream L1 snoop
@@ -701,6 +709,9 @@ always_ff @(posedge clk) begin
 				r_dcbz       <= 1'b0;
 				r_addr       <= {snp_phys_line, 3'b000};
 				data_raddr_q <= {snp_phys_line[SETS_LOG2 + 4 : 5], 1'b0};
+				for (int w = 0; w < WAYS; w++)
+					for (int h = 0; h < 2; h++)
+						data_raddr_m10k_q[w][h] <= {snp_phys_line[SETS_LOG2 + 4 : 5], 1'b0};
 				state        <= S_DEC;
 			end else if (can_take_fl) begin
 				pf_valid   <= 1'b0;
@@ -732,6 +743,9 @@ always_ff @(posedge clk) begin
 				r_dcbz       <= c_dcbz;
 				r_addr       <= (c_line || c_dcbz) ? {c_addr[31:5], 3'b000} : c_addr;
 				data_raddr_q <= {c_addr[SETS_LOG2 + 4 : 5], (!c_line && !c_dcbz) ? c_addr[4] : 1'b0};
+				for (int w = 0; w < WAYS; w++)
+					for (int h = 0; h < 2; h++)
+						data_raddr_m10k_q[w][h] <= {c_addr[SETS_LOG2 + 4 : 5], (!c_line && !c_dcbz) ? c_addr[4] : 1'b0};
 				r_be         <= c_be;
 				r_word_q     <= c_wdata[31:0];
 				if (c_we && c_line && !c_dcbz) begin
@@ -777,6 +791,9 @@ always_ff @(posedge clk) begin
 			r_tag        <= dec_rom_q ? {1'b1, 8'h00, r_addr[19 : 5 + SETS_LOG2]}
 			                          : {1'b0, s1_ram_mb, r_addr[19 : 5 + SETS_LOG2]};
 			data_raddr_q <= {r_set, 1'b1};
+			for (int w = 0; w < WAYS; w++)
+				for (int h = 0; h < 2; h++)
+					data_raddr_m10k_q[w][h] <= {r_set, 1'b1};
 			state        <= S_TAG;
 		end
 
@@ -784,6 +801,9 @@ always_ff @(posedge clk) begin
 			act_plru     <= plru_q;
 			wb_set       <= r_set;
 			data_raddr_q <= {r_set, 1'b0};
+			for (int w = 0; w < WAYS; w++)
+				for (int h = 0; h < 2; h++)
+					data_raddr_m10k_q[w][h] <= {r_set, 1'b0};
 			if (r_is_snoop) begin
 				if (r_we) begin
 					pf_valid   <= 1'b0;
@@ -853,9 +873,10 @@ always_ff @(posedge clk) begin
 						plru_wd_q   <= touch_plru(plru_q, hit_way);
 						c_rsrc_q    <= RSRC_HIT;
 						if (!r_line) begin
-							c_rwidx_q <= {1'b0, r_addr[3:2]};
-							c_ack     <= 1'b1;
-							state     <= S_IDLE;
+							c_rwidx_q   <= {1'b0, r_addr[3:2]};
+							c_ack_int_q <= 1'b1;
+							c_ack_cpu_q <= 1'b1;
+							state       <= S_IDLE;
 						end else begin
 							c_rwidx_q <= 3'd3;
 							state     <= S_HIT_H0;
@@ -878,7 +899,8 @@ always_ff @(posedge clk) begin
 		// Line read hit Half 0 capture -> c_ack on cycle 4 with {cdc_wdata[255:128], act_half_data}
 		S_HIT_H0: begin
 			cdc_wdata[255:128] <= act_half_data;
-			c_ack              <= 1'b1;
+			c_ack_int_q        <= 1'b1;
+			c_ack_cpu_q        <= 1'b1;
 			state              <= S_IDLE;
 		end
 
@@ -890,10 +912,17 @@ always_ff @(posedge clk) begin
 			data_way_we_q[act_way] <= 1'b1;
 			data_waddr_q           <= {r_set, wr_single_word ? r_addr[4] : 1'b0};
 			data_raddr_q           <= ~{r_set, wr_single_word ? r_addr[4] : 1'b0};
+			for (int w = 0; w < WAYS; w++) begin
+				for (int h = 0; h < 2; h++) begin
+					data_waddr_m10k_q[w][h] <= {r_set, wr_single_word ? r_addr[4] : 1'b0};
+					data_raddr_m10k_q[w][h] <= ~{r_set, wr_single_word ? r_addr[4] : 1'b0};
+				end
+			end
 			data_bwe_q             <= wr_single_word ? req_word_bwe : 16'hFFFF;
 			if (wr_single_word) begin
-				c_ack <= 1'b1;
-				state <= S_IDLE;
+				c_ack_int_q <= 1'b1;
+				c_ack_cpu_q <= 1'b1;
+				state       <= S_IDLE;
 			end else begin
 				state <= S_WR_H1;
 			end
@@ -903,8 +932,15 @@ always_ff @(posedge clk) begin
 			data_way_we_q[act_way] <= 1'b1;
 			data_waddr_q           <= {r_set, 1'b1};
 			data_raddr_q           <= ~{r_set, 1'b1};
+			for (int w = 0; w < WAYS; w++) begin
+				for (int h = 0; h < 2; h++) begin
+					data_waddr_m10k_q[w][h] <= {r_set, 1'b1};
+					data_raddr_m10k_q[w][h] <= ~{r_set, 1'b1};
+				end
+			end
 			data_bwe_q             <= 16'hFFFF;
-			c_ack                  <= 1'b1;
+			c_ack_int_q            <= 1'b1;
+			c_ack_cpu_q            <= 1'b1;
 			state                  <= S_IDLE;
 		end
 
@@ -924,6 +960,9 @@ always_ff @(posedge clk) begin
 				end
 				if (!cdc_busy) begin
 					data_raddr_q <= {wb_set, 1'b1};
+					for (int w = 0; w < WAYS; w++)
+						for (int h = 0; h < 2; h++)
+							data_raddr_m10k_q[w][h] <= {wb_set, 1'b1};
 					state        <= S_WB_RD1;
 				end
 			end
@@ -939,6 +978,12 @@ always_ff @(posedge clk) begin
 				data_way_we_q[act_way] <= 1'b1;
 				data_waddr_q           <= {wb_set, 1'b0};
 				data_raddr_q           <= ~{wb_set, 1'b0};
+				for (int w = 0; w < WAYS; w++) begin
+					for (int h = 0; h < 2; h++) begin
+						data_waddr_m10k_q[w][h] <= {wb_set, 1'b0};
+						data_raddr_m10k_q[w][h] <= ~{wb_set, 1'b0};
+					end
+				end
 				data_bwe_q             <= 16'hFFFF;
 			end
 			state <= S_WB_CAP1;
@@ -955,6 +1000,12 @@ always_ff @(posedge clk) begin
 					data_way_we_q[act_way] <= 1'b1;
 					data_waddr_q           <= {wb_set, 1'b1};
 					data_raddr_q           <= ~{wb_set, 1'b1};
+					for (int w = 0; w < WAYS; w++) begin
+						for (int h = 0; h < 2; h++) begin
+							data_waddr_m10k_q[w][h] <= {wb_set, 1'b1};
+							data_raddr_m10k_q[w][h] <= ~{wb_set, 1'b1};
+						end
+					end
 					data_bwe_q             <= 16'hFFFF;
 				end else begin
 					tag_wd_q <= '0;
@@ -977,8 +1028,9 @@ always_ff @(posedge clk) begin
 				case (wb_reason)
 					WB_EVICT: begin
 						if (evict_swap_wr) begin
-							c_ack <= 1'b1;
-							state <= S_IDLE;
+							c_ack_int_q <= 1'b1;
+							c_ack_cpu_q <= 1'b1;
+							state       <= S_IDLE;
 						end else if (r_dcbz) begin
 							cdc_wdata[255:128] <= 128'd0;
 							wr_single_word     <= 1'b0;
@@ -1069,6 +1121,12 @@ always_ff @(posedge clk) begin
 			data_way_we_q[act_way] <= 1'b1;
 			data_waddr_q           <= {r_set, 1'b0};
 			data_raddr_q           <= ~{r_set, 1'b0};
+			for (int w = 0; w < WAYS; w++) begin
+				for (int h = 0; h < 2; h++) begin
+					data_waddr_m10k_q[w][h] <= {r_set, 1'b0};
+					data_raddr_m10k_q[w][h] <= ~{r_set, 1'b0};
+				end
+			end
 			data_bwe_q             <= 16'hFFFF;
 			state                  <= S_FILL_WR1;
 		end
@@ -1077,16 +1135,23 @@ always_ff @(posedge clk) begin
 			data_way_we_q[act_way] <= 1'b1;
 			data_waddr_q           <= {r_set, 1'b1};
 			data_raddr_q           <= ~{r_set, 1'b1};
+			for (int w = 0; w < WAYS; w++) begin
+				for (int h = 0; h < 2; h++) begin
+					data_waddr_m10k_q[w][h] <= {r_set, 1'b1};
+					data_raddr_m10k_q[w][h] <= ~{r_set, 1'b1};
+				end
+			end
 			data_bwe_q             <= 16'hFFFF;
 			if (r_we && !r_line && !r_dcbz) begin
 				cdc_wdata[255:128] <= {4{r_word_q}};
 				wr_single_word     <= 1'b1;
 				state              <= S_WR_H0;
 			end else begin
-				c_rsrc_q  <= RSRC_CDC;
-				c_rwidx_q <= r_line ? 3'd7 : r_addr[4:2];
-				c_ack     <= 1'b1;
-				state     <= S_IDLE;
+				c_rsrc_q    <= RSRC_CDC;
+				c_rwidx_q   <= r_line ? 3'd7 : r_addr[4:2];
+				c_ack_int_q <= 1'b1;
+				c_ack_cpu_q <= 1'b1;
+				state       <= S_IDLE;
 			end
 		end
 
@@ -1113,12 +1178,13 @@ always_ff @(posedge clk) begin
 
 		S_UNC_WAIT: begin
 			if (cdc_done && !pf_inflight) begin
-				cdc_busy   <= 1'b0;
-				c_ack_seen <= c_ack_sync2;
-				c_rsrc_q   <= RSRC_CDC;
-				c_rwidx_q  <= r_line ? 3'd7 : {2'b11, r_addr[2]};
-				c_ack      <= 1'b1;
-				state      <= S_IDLE;
+				cdc_busy    <= 1'b0;
+				c_ack_seen  <= c_ack_sync2;
+				c_rsrc_q    <= RSRC_CDC;
+				c_rwidx_q   <= r_line ? 3'd7 : {2'b11, r_addr[2]};
+				c_ack_int_q <= 1'b1;
+				c_ack_cpu_q <= 1'b1;
+				state       <= S_IDLE;
 			end
 		end
 
@@ -1198,6 +1264,9 @@ always_ff @(posedge clk) begin
 				act_way      <= fl_way;
 				wb_set       <= init_idx;
 				data_raddr_q <= {init_idx, 1'b0};
+				for (int w = 0; w < WAYS; w++)
+					for (int h = 0; h < 2; h++)
+						data_raddr_m10k_q[w][h] <= {init_idx, 1'b0};
 				wb_reason    <= WB_FLUSH;
 				state        <= S_WB_RD0;
 			end else if (fl_way == 2'd3) begin
@@ -1227,7 +1296,8 @@ always_ff @(posedge clk) begin
 		flush_pend    <= 1'b0;
 		inval_pend    <= 1'b0;
 		flush_all_ack <= 1'b0;
-		c_ack         <= 1'b0;
+		c_ack_int_q   <= 1'b0;
+		c_ack_cpu_q   <= 1'b0;
 		c_rsrc_q      <= RSRC_CDC;
 		c_rwidx_q     <= 3'd0;
 		snoop_ack     <= 1'b0;
@@ -1483,6 +1553,16 @@ always_ff @(posedge clk) begin
 		sim_s1_mb    = (|dec_bhit_q) ? (sim_win_base + {2'd0, sim_win_boff}) : 8'd0;
 		if ((state == S_DEC) && (s1_ram_mb != sim_s1_mb))
 			$fatal(1, "IBMRS6K7248_l2cache: s1_ram_mb mismatch got=%02x exp=%02x", s1_ram_mb, sim_s1_mb);
+		if (c_ack_cpu_q != c_ack_int_q)
+			$fatal(1, "IBMRS6K7248_l2cache: c_ack_cpu_q != c_ack_int_q");
+		for (int w = 0; w < WAYS; w++) begin
+			for (int h = 0; h < 2; h++) begin
+				if (data_raddr_m10k_q[w][h] != data_raddr_q)
+					$fatal(1, "IBMRS6K7248_l2cache: data_raddr_m10k_q[%0d][%0d] != data_raddr_q", w, h);
+				if (data_waddr_m10k_q[w][h] != data_waddr_q)
+					$fatal(1, "IBMRS6K7248_l2cache: data_waddr_m10k_q[%0d][%0d] != data_waddr_q", w, h);
+			end
+		end
 	end
 end
 /* synthesis translate_on */
