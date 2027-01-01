@@ -398,7 +398,7 @@ wire fast_b_zero = kb_i_q.zero;
 wire fast_a_snan = ka_i_q.snan;
 wire fast_b_snan = kb_i_q.snan;
 
-(* keep = 1 *) logic [3:0] fsel_take_c;
+logic [3:0] fsel_take_c;
 always_comb begin
 	for (int k = 0; k < 4; k++)
 		fsel_take_c[k] = ~fast_a_nan & (fast_a_zero | ~a_hi_q[63]);
@@ -640,7 +640,7 @@ logic [7:0]         pre_edist_lo_q;
 logic               pre_pin_z_q;
 logic               pre_big_z_q;
 wire [1:0]                  pre_next_sel = pre_mask_q[0] ? 2'd0 : pre_mask_q[1] ? 2'd1 : 2'd2;
-(* keep = 1 *) wire [52:0]  pre_ld_w     = (pre_next_sel == 2'd0) ? mx : (pre_next_sel == 2'd1) ? mz : my;
+wire [52:0]  pre_ld_w     = (pre_next_sel == 2'd0) ? mx : (pre_next_sel == 2'd1) ? mz : my;
 
 wire [7:0]         pre_sr_w   = (z_zero_f | (~pre_pin_z_q & pre_big_z_q)) ? 8'd192 :
                                 pre_pin_z_q ? 8'd0 : pre_edist_lo_q;
@@ -653,7 +653,7 @@ wire        b_nze_in_w  = |b[62:52];
 wire        a_nze_in_w  = |a[62:52];
 wire [2:0]  sh_add3_in  = a[54:52] - b[54:52];
 wire [52:0] zfine_src_w = z_use_idle ? {b_nze_in_w, b[51:0]} : mz;
-(* keep = 1 *) logic [2:0] z_sh3_0, z_sh3_1, z_sh3_2, z_sh3_3;
+logic [2:0] z_sh3_0, z_sh3_1, z_sh3_2, z_sh3_3;
 always_comb begin
 	logic [2:0] sh3;
 	sh3 = z_use_idle ? sh_add3_in : (z_use_pre ? pre_edist_lo_q[2:0] : edist_s1_q[2:0]);
@@ -732,8 +732,8 @@ wire [52:0] d_hi_w     = d_t3[55] ? d_t2[52:0] : d_t3[52:0];
 wire [52:0] d_lo_w     = d_t1[55] ? d_r4[52:0] : d_t1[52:0];
 wire [52:0] d_next     = d_t2[55] ? d_lo_w : d_hi_w;
 wire [56:0] d_quo_next = {d_quo[54:0], d_digit};
-(* keep = 1 *) wire d_rnz_lo = (|d_rem[26:21]) | (|d_rem[20:15]) | (|d_rem[14:9])  | (|d_rem[8:3])   | (|d_rem[2:0]);
-(* keep = 1 *) wire d_rnz_hi = (|d_rem[52:47]) | (|d_rem[46:41]) | (|d_rem[40:35]) | (|d_rem[34:29]) | (|d_rem[28:27]);
+wire d_rnz_lo = (|d_rem[26:21]) | (|d_rem[20:15]) | (|d_rem[14:9])  | (|d_rem[8:3])   | (|d_rem[2:0]);
+wire d_rnz_hi = (|d_rem[52:47]) | (|d_rem[46:41]) | (|d_rem[40:35]) | (|d_rem[34:29]) | (|d_rem[28:27]);
 
 // ---- Reciprocal square root estimate (F_RSQ -> f_sp_* -> F_OUT_WAIT) ----
 wire signed [13:0] rsq_top     = ez_f + 14'sd52;
@@ -920,12 +920,12 @@ wire        do_ue0_w   = ~int_q & n_tiny0 & ue_b;
 wire        do_ue1_w   = ~int_q & n_tiny1 & ue_b;
 wire [5:0]  step6_b    = sgl_q ? 6'd3 : 6'd24;
 
-(* keep = 1 *) wire [5:0] p0_hi_u = bn_p0_w[11:6] + step6_b;
-(* keep = 1 *) wire [5:0] p0_hi_o = bn_p0_w[11:6] - step6_b;
-(* keep = 1 *) wire [5:0] p1_hi_u = bn_p1_w[11:6] + step6_b;
-(* keep = 1 *) wire [5:0] p1_hi_o = bn_p1_w[11:6] - step6_b;
-(* keep = 1 *) wire [5:0] m1_hi_u = bn_m1_w[11:6] + step6_b;
-(* keep = 1 *) wire [5:0] m1_hi_o = bn_m1_w[11:6] - step6_b;
+wire [5:0] p0_hi_u = bn_p0_w[11:6] + step6_b;
+wire [5:0] p0_hi_o = bn_p0_w[11:6] - step6_b;
+wire [5:0] p1_hi_u = bn_p1_w[11:6] + step6_b;
+wire [5:0] p1_hi_o = bn_p1_w[11:6] - step6_b;
+wire [5:0] m1_hi_u = bn_m1_w[11:6] + step6_b;
+wire [5:0] m1_hi_o = bn_m1_w[11:6] - step6_b;
 
 wire [10:0] n_bexp_00_w = mux_b12_bexp(bn_p0_w[5:0], bn_p0_w[11:6], p0_hi_u, p0_hi_o, do_ue0_w, n_ovf_00_w & oe_b);
 wire [10:0] n_bexp_01_w = mux_b12_bexp(bn_p1_w[5:0], bn_p1_w[11:6], p1_hi_u, p1_hi_o, do_ue0_w, n_ovf_01_w & oe_b);
@@ -944,10 +944,10 @@ logic [10:0] bexp_00_q, bexp_01_q, bexp_10_q, bexp_11_q;
 logic        ovf_00_q,  ovf_01_q,  ovf_10_q,  ovf_11_q;
 
 // ---- B_RND (carry-select 1-LUT6 normal round+pack -> out_*) / B_SH1 -> B_SH2 / B_RND_SH ----
-(* keep = 1 *) wire n_fix_0 = ~norm_top65_q[64];
-(* keep = 1 *) wire n_fix_1 = ~norm_top65_q[64];
-(* keep = 1 *) wire n_fix_2 = ~norm_top65_q[64];
-(* keep = 1 *) wire n_fix_3 = ~norm_top65_q[64];
+wire n_fix_0 = ~norm_top65_q[64];
+wire n_fix_1 = ~norm_top65_q[64];
+wire n_fix_2 = ~norm_top65_q[64];
+wire n_fix_3 = ~norm_top65_q[64];
 
 wire [63:0] norm_w64 = {
 	n_fix_1 ? norm_top65_q[63:32] : norm_top65_q[64:33],
@@ -986,11 +986,11 @@ function automatic logic eval_rnd_up(
 endfunction
 
 // 5 parallel 6-input LUT copies split the 120-FF fanout across out_result/out_fpscr/out_set12/out_fprf
-(* keep = 1 *) wire rnd_up_n0 = eval_rnd_up(rn_q, r_sign, rb_norm_w, sk_norm_w, k_lsb_norm);
-(* keep = 1 *) wire rnd_up_n1 = eval_rnd_up(rn_q, r_sign, rb_norm_w, sk_norm_w, k_lsb_norm);
-(* keep = 1 *) wire rnd_up_n2 = eval_rnd_up(rn_q, r_sign, rb_norm_w, sk_norm_w, k_lsb_norm);
-(* keep = 1 *) wire rnd_up_n3 = eval_rnd_up(rn_q, r_sign, rb_norm_w, sk_norm_w, k_lsb_norm);
-(* keep = 1 *) wire rnd_up_n4 = eval_rnd_up(rn_q, r_sign, rb_norm_w, sk_norm_w, k_lsb_norm);
+wire rnd_up_n0 = eval_rnd_up(rn_q, r_sign, rb_norm_w, sk_norm_w, k_lsb_norm);
+wire rnd_up_n1 = eval_rnd_up(rn_q, r_sign, rb_norm_w, sk_norm_w, k_lsb_norm);
+wire rnd_up_n2 = eval_rnd_up(rn_q, r_sign, rb_norm_w, sk_norm_w, k_lsb_norm);
+wire rnd_up_n3 = eval_rnd_up(rn_q, r_sign, rb_norm_w, sk_norm_w, k_lsb_norm);
+wire rnd_up_n4 = eval_rnd_up(rn_q, r_sign, rb_norm_w, sk_norm_w, k_lsb_norm);
 
 function automatic logic [63:0] fmt_norm_res_only(
 	input logic        is_rzero,
@@ -1099,9 +1099,9 @@ wire [4:0] fprf_u1_c1 = fmt_norm_fprf_only(rzero_q, oe_b, p_to_inf, res_s_norm, 
                                            ovf_u1_c1, n_fix_2 ? emax_11 : emax_01, n_fix_2 ? ezero_11 : ezero_01, 1'b1);
 wire [4:0] fprf_u1    = carry_u1 ? fprf_u1_c1 : fprf_u1_c0;
 
-(* keep = 1 *) wire [63:0] res_u0 = fmt_norm_res_only(rzero_q, sgl_q, oe_b, p_to_inf, res_s_norm, res_s_zero,
+wire [63:0] res_u0 = fmt_norm_res_only(rzero_q, sgl_q, oe_b, p_to_inf, res_s_norm, res_s_zero,
                                                       bexp_u0, frac_u0, ovf_u0);
-(* keep = 1 *) wire [63:0] res_u1 = fmt_norm_res_only(rzero_q, sgl_q, oe_b, p_to_inf, res_s_norm, res_s_zero,
+wire [63:0] res_u1 = fmt_norm_res_only(rzero_q, sgl_q, oe_b, p_to_inf, res_s_norm, res_s_zero,
                                                       bexp_u1, frac_u1, ovf_u1);
 
 wire        rnd_ovf_w      = rnd_up_n2 ? ovf_u1  : ovf_u0;
@@ -1275,7 +1275,7 @@ wire        front_fprf_we_w = f_is_wait_w ? f_sp_fprf_we   : od_w.cmp;
 wire [4:0]  front_fprf_w    = f_is_wait_w ? f_sp_fprf      : (od_w.cmp ? {1'b0, cmp_cc} : 5'd0);
 wire        front_cmp_w     = f_is_wait_w ? f_sp_cmp       : od_w.cmp;
 
-(* keep = 1 *) wire [63:0] non_rnd_res_w = b_is_idle_q ? front_res_w : slow_res_w;
+wire [63:0] non_rnd_res_w = b_is_idle_q ? front_res_w : slow_res_w;
 wire        non_rnd_res_we_w  = b_is_idle_q ? front_res_we_w  : ~slow_sup_w;
 wire [31:0] non_rnd_fpscr_w   = b_is_idle_q ? front_fpscr_w   : slow_fpscr_w;
 wire [3:0]  non_rnd_cr_w      = b_is_idle_q ? front_cr_w      : slow_fpscr_w[31:28];
@@ -1337,12 +1337,12 @@ wire        a_ef_in_w = (&a[62:57]) & (&a[56:52]);
 wire        b_ef_in_w = (&b[62:57]) & (&b[56:52]);
 wire        c_ef_in_w = (&c[62:57]) & (&c[56:52]);
 
-(* keep = 1 *) wire a_fn_lo = (|a[25:20]) | (|a[19:14]) | (|a[13:8])  | (|a[7:2])   | (|a[1:0]);
-(* keep = 1 *) wire a_fn_hi = (|a[51:46]) | (|a[45:40]) | (|a[39:34]) | (|a[33:28]) | (|a[27:26]);
-(* keep = 1 *) wire b_fn_lo = (|b[25:20]) | (|b[19:14]) | (|b[13:8])  | (|b[7:2])   | (|b[1:0]);
-(* keep = 1 *) wire b_fn_hi = (|b[51:46]) | (|b[45:40]) | (|b[39:34]) | (|b[33:28]) | (|b[27:26]);
-(* keep = 1 *) wire c_fn_lo = (|c[25:20]) | (|c[19:14]) | (|c[13:8])  | (|c[7:2])   | (|c[1:0]);
-(* keep = 1 *) wire c_fn_hi = (|c[51:46]) | (|c[45:40]) | (|c[39:34]) | (|c[33:28]) | (|c[27:26]);
+wire a_fn_lo = (|a[25:20]) | (|a[19:14]) | (|a[13:8])  | (|a[7:2])   | (|a[1:0]);
+wire a_fn_hi = (|a[51:46]) | (|a[45:40]) | (|a[39:34]) | (|a[33:28]) | (|a[27:26]);
+wire b_fn_lo = (|b[25:20]) | (|b[19:14]) | (|b[13:8])  | (|b[7:2])   | (|b[1:0]);
+wire b_fn_hi = (|b[51:46]) | (|b[45:40]) | (|b[39:34]) | (|b[33:28]) | (|b[27:26]);
+wire c_fn_lo = (|c[25:20]) | (|c[19:14]) | (|c[13:8])  | (|c[7:2])   | (|c[1:0]);
+wire c_fn_hi = (|c[51:46]) | (|c[45:40]) | (|c[39:34]) | (|c[33:28]) | (|c[27:26]);
 
 // Parallel ADD/SUB (1-LUT 3:2 CSA + 1 carry chain) and FMA exponent distance
 wire [12:0] add_x0 = {2'b00, a[62:52]};
@@ -1358,7 +1358,7 @@ wire [13:0] fma_c1 = {(fma_x0[12:0] & fma_x1[12:0]) | (fma_x0[12:0] & fma_x2[12:
 wire [13:0] fma_s2 = fma_s1 ^ fma_c1 ^ 14'h3C3A;
 wire [13:0] fma_c2 = {(fma_s1[12:0] & fma_c1[12:0]) | (fma_s1[12:0] & 13'h1C3A) | (fma_c1[12:0] & 13'h1C3A), 1'b0};
 
-(* keep = 1 *) wire signed [12:0] edist_add_in_w = $signed(add_s1 + add_c1);
+wire signed [12:0] edist_add_in_w = $signed(add_s1 + add_c1);
 wire signed [13:0] edist_fma_in_w = $signed(fma_s2 + fma_c2);
 wire signed [13:0] pre_edist_n    = pre_eprod_n - pre_ezm108_n;
 wire               p_zero_add_in  = od_in_w.rsp | od_in_w.isint;
@@ -1376,7 +1376,7 @@ wire               in_s1_fast_add = od_in_w.algn_only & b_nze_w & ~b_ef_in_w &
 wire [161:0] mul_r162_w = {56'd0, p_hi_sum_w, pp_ll[26:0]};
 wire         r_we_w     = (bstate == B_ADD1) | ((bstate == B_ADD2) & add_need_comp_q) |
                           (bstate == B_LZC2) | hand_to_norm;
-(* keep = 1 *) logic [161:0] r_slow_w;
+logic [161:0] r_slow_w;
 always_comb begin
 	if (bstate == B_ADD2)
 		r_slow_w = comp162_w;
@@ -2362,11 +2362,11 @@ localparam logic [31:0] FSYS_WRITABLE = 32'h9FFFF7FF;
 
 wire _unused_fsys_insn = |{fsys_insn[31:26], fsys_insn[16], fsys_insn[11:0]};
 
-(* keep = 1 *) wire fsys_is_mtfsf  = (sys_op_t'(fsys_op) == SYS_MTFSF);
-(* keep = 1 *) wire fsys_is_mtfsfi = (sys_op_t'(fsys_op) == SYS_MTFSFI);
-(* keep = 1 *) wire fsys_is_mtfsb0 = (sys_op_t'(fsys_op) == SYS_MTFSB0);
+wire fsys_is_mtfsf  = (sys_op_t'(fsys_op) == SYS_MTFSF);
+wire fsys_is_mtfsfi = (sys_op_t'(fsys_op) == SYS_MTFSFI);
+wire fsys_is_mtfsb0 = (sys_op_t'(fsys_op) == SYS_MTFSB0);
 wire                fsys_is_mtfsb1 = (sys_op_t'(fsys_op) == SYS_MTFSB1);
-(* keep = 1 *) wire fsys_is_mcrfs  = (sys_op_t'(fsys_op) == SYS_MCRFS);
+wire fsys_is_mcrfs  = (sys_op_t'(fsys_op) == SYS_MCRFS);
 
 logic [31:0] fsys_n_w;
 logic [3:0]  fsys_cr_w;

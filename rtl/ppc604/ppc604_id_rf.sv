@@ -687,17 +687,17 @@ module ppc604_id_rf
 	wire [31:0] base_gpr_c = rf_held ? rf_held_c : ram_gpr_c;
 
 	// Separate 2-LUT-packed WB bypass cones for rf_held_* vs ex_pkt_q.op_* (3 LUTs total from wb_in)
-	(* keep = 1 *) wire wb_hd_a1 = (wb_in.valid & wb_in.gpr_we1 & (wb_in.gpr_rd1[5:4] == rf_wb_hd_ra_q[5:4])) &
+	wire wb_hd_a1 = (wb_in.valid & wb_in.gpr_we1 & (wb_in.gpr_rd1[5:4] == rf_wb_hd_ra_q[5:4])) &
 	                               (wb_in.gpr_rd1[3:1] == rf_wb_hd_ra_q[3:1]) & (wb_in.gpr_rd1[0] == rf_wb_hd_ra_q[0]);
-	(* keep = 1 *) wire wb_hd_a0 = (wb_in.valid & wb_in.gpr_we0 & (wb_in.gpr_rd0[5:4] == rf_wb_hd_ra_q[5:4])) &
+	wire wb_hd_a0 = (wb_in.valid & wb_in.gpr_we0 & (wb_in.gpr_rd0[5:4] == rf_wb_hd_ra_q[5:4])) &
 	                               (wb_in.gpr_rd0[3:1] == rf_wb_hd_ra_q[3:1]) & (wb_in.gpr_rd0[0] == rf_wb_hd_ra_q[0]);
-	(* keep = 1 *) wire wb_hd_b1 = (wb_in.valid & wb_in.gpr_we1 & (wb_in.gpr_rd1[5:4] == rf_wb_hd_rb_q[5:4])) &
+	wire wb_hd_b1 = (wb_in.valid & wb_in.gpr_we1 & (wb_in.gpr_rd1[5:4] == rf_wb_hd_rb_q[5:4])) &
 	                               (wb_in.gpr_rd1[3:1] == rf_wb_hd_rb_q[3:1]) & (wb_in.gpr_rd1[0] == rf_wb_hd_rb_q[0]);
-	(* keep = 1 *) wire wb_hd_b0 = (wb_in.valid & wb_in.gpr_we0 & (wb_in.gpr_rd0[5:4] == rf_wb_hd_rb_q[5:4])) &
+	wire wb_hd_b0 = (wb_in.valid & wb_in.gpr_we0 & (wb_in.gpr_rd0[5:4] == rf_wb_hd_rb_q[5:4])) &
 	                               (wb_in.gpr_rd0[3:1] == rf_wb_hd_rb_q[3:1]) & (wb_in.gpr_rd0[0] == rf_wb_hd_rb_q[0]);
-	(* keep = 1 *) wire wb_hd_c1 = (wb_in.valid & wb_in.gpr_we1 & (wb_in.gpr_rd1[5:4] == rf_wb_hd_rc_q[5:4])) &
+	wire wb_hd_c1 = (wb_in.valid & wb_in.gpr_we1 & (wb_in.gpr_rd1[5:4] == rf_wb_hd_rc_q[5:4])) &
 	                               (wb_in.gpr_rd1[3:1] == rf_wb_hd_rc_q[3:1]) & (wb_in.gpr_rd1[0] == rf_wb_hd_rc_q[0]);
-	(* keep = 1 *) wire wb_hd_c0 = (wb_in.valid & wb_in.gpr_we0 & (wb_in.gpr_rd0[5:4] == rf_wb_hd_rc_q[5:4])) &
+	wire wb_hd_c0 = (wb_in.valid & wb_in.gpr_we0 & (wb_in.gpr_rd0[5:4] == rf_wb_hd_rc_q[5:4])) &
 	                               (wb_in.gpr_rd0[3:1] == rf_wb_hd_rc_q[3:1]) & (wb_in.gpr_rd0[0] == rf_wb_hd_rc_q[0]);
 
 	wire [31:0] rf_gpr_a = wb_hd_a1 ? wb_in.gpr_wdata1 : (wb_hd_a0 ? wb_in.gpr_wdata0 : base_gpr_a);
@@ -710,17 +710,17 @@ module ppc604_id_rf
 	generate
 		if (AUTO_SCOREBOARD) begin : gen_auto_ex_byp
 			// EX boundary WB bypass: explicit 2-LUT comparator + 5-input final mux (3 LUTs total from wb_in)
-			(* keep = 1 *) wire wb_ex_a1 = (wb_in.valid & wb_in.gpr_we1 & rf_wb_ex_ra_en_q & (wb_in.gpr_rd1[5] == rf_wb_ex_ra_q[5])) &
+			wire wb_ex_a1 = (wb_in.valid & wb_in.gpr_we1 & rf_wb_ex_ra_en_q & (wb_in.gpr_rd1[5] == rf_wb_ex_ra_q[5])) &
 			                               (wb_in.gpr_rd1[4:2] == rf_wb_ex_ra_q[4:2]) & (wb_in.gpr_rd1[1:0] == rf_wb_ex_ra_q[1:0]);
-			(* keep = 1 *) wire wb_ex_a0 = (wb_in.valid & wb_in.gpr_we0 & rf_wb_ex_ra_en_q & (wb_in.gpr_rd0[5] == rf_wb_ex_ra_q[5])) &
+			wire wb_ex_a0 = (wb_in.valid & wb_in.gpr_we0 & rf_wb_ex_ra_en_q & (wb_in.gpr_rd0[5] == rf_wb_ex_ra_q[5])) &
 			                               (wb_in.gpr_rd0[4:2] == rf_wb_ex_ra_q[4:2]) & (wb_in.gpr_rd0[1:0] == rf_wb_ex_ra_q[1:0]);
-			(* keep = 1 *) wire wb_ex_b1 = (wb_in.valid & wb_in.gpr_we1 & rf_wb_ex_rb_en_q & (wb_in.gpr_rd1[5] == rf_wb_ex_rb_q[5])) &
+			wire wb_ex_b1 = (wb_in.valid & wb_in.gpr_we1 & rf_wb_ex_rb_en_q & (wb_in.gpr_rd1[5] == rf_wb_ex_rb_q[5])) &
 			                               (wb_in.gpr_rd1[4:2] == rf_wb_ex_rb_q[4:2]) & (wb_in.gpr_rd1[1:0] == rf_wb_ex_rb_q[1:0]);
-			(* keep = 1 *) wire wb_ex_b0 = (wb_in.valid & wb_in.gpr_we0 & rf_wb_ex_rb_en_q & (wb_in.gpr_rd0[5] == rf_wb_ex_rb_q[5])) &
+			wire wb_ex_b0 = (wb_in.valid & wb_in.gpr_we0 & rf_wb_ex_rb_en_q & (wb_in.gpr_rd0[5] == rf_wb_ex_rb_q[5])) &
 			                               (wb_in.gpr_rd0[4:2] == rf_wb_ex_rb_q[4:2]) & (wb_in.gpr_rd0[1:0] == rf_wb_ex_rb_q[1:0]);
-			(* keep = 1 *) wire wb_ex_c1 = (wb_in.valid & wb_in.gpr_we1 & (wb_in.gpr_rd1[5:4] == rf_wb_ex_rc_q[5:4])) &
+			wire wb_ex_c1 = (wb_in.valid & wb_in.gpr_we1 & (wb_in.gpr_rd1[5:4] == rf_wb_ex_rc_q[5:4])) &
 			                               (wb_in.gpr_rd1[3:1] == rf_wb_ex_rc_q[3:1]) & (wb_in.gpr_rd1[0] == rf_wb_ex_rc_q[0]);
-			(* keep = 1 *) wire wb_ex_c0 = (wb_in.valid & wb_in.gpr_we0 & (wb_in.gpr_rd0[5:4] == rf_wb_ex_rc_q[5:4])) &
+			wire wb_ex_c0 = (wb_in.valid & wb_in.gpr_we0 & (wb_in.gpr_rd0[5:4] == rf_wb_ex_rc_q[5:4])) &
 			                               (wb_in.gpr_rd0[3:1] == rf_wb_ex_rc_q[3:1]) & (wb_in.gpr_rd0[0] == rf_wb_ex_rc_q[0]);
 			wire [4:0]  rf_cr_bi_g = rf_pkt.cf ? rf_pkt.cf_bi : rf_insn[20:16];
 			assign ex_op_a_next  = wb_ex_a1 ? wb_in.gpr_wdata1 : (wb_ex_a0 ? wb_in.gpr_wdata0 : raw_ex_op_a);
@@ -742,17 +742,17 @@ module ppc604_id_rf
 	wire [63:0] base_fpr_c = rf_held ? rf_held_fc : (rdw_fpr_c ? rdw_fpr_data : fpr_qc);
 
 	// Dedicated 2-LUT-packed 32-bit-sliced FPR WB bypass (strictly 3 LUTs from wb_in / rf_wb_fr*_q)
-	(* keep = 1 *) wire wb_fp_a_lo = (wb_in.valid & wb_in.fpr_we & (wb_in.fpr_rd[4:3] == rf_wb_fra_q[4:3])) &
+	wire wb_fp_a_lo = (wb_in.valid & wb_in.fpr_we & (wb_in.fpr_rd[4:3] == rf_wb_fra_q[4:3])) &
 	                                 (wb_in.fpr_rd[2:0] == rf_wb_fra_q[2:0]);
-	(* keep = 1 *) wire wb_fp_a_hi = (wb_in.valid & wb_in.fpr_we & (wb_in.fpr_rd[4:3] == rf_wb_fra_q[4:3])) &
+	wire wb_fp_a_hi = (wb_in.valid & wb_in.fpr_we & (wb_in.fpr_rd[4:3] == rf_wb_fra_q[4:3])) &
 	                                 (wb_in.fpr_rd[2:0] == rf_wb_fra_q[2:0]);
-	(* keep = 1 *) wire wb_fp_b_lo = (wb_in.valid & wb_in.fpr_we & (wb_in.fpr_rd[4:3] == rf_wb_frb_q[4:3])) &
+	wire wb_fp_b_lo = (wb_in.valid & wb_in.fpr_we & (wb_in.fpr_rd[4:3] == rf_wb_frb_q[4:3])) &
 	                                 (wb_in.fpr_rd[2:0] == rf_wb_frb_q[2:0]);
-	(* keep = 1 *) wire wb_fp_b_hi = (wb_in.valid & wb_in.fpr_we & (wb_in.fpr_rd[4:3] == rf_wb_frb_q[4:3])) &
+	wire wb_fp_b_hi = (wb_in.valid & wb_in.fpr_we & (wb_in.fpr_rd[4:3] == rf_wb_frb_q[4:3])) &
 	                                 (wb_in.fpr_rd[2:0] == rf_wb_frb_q[2:0]);
-	(* keep = 1 *) wire wb_fp_c_lo = (wb_in.valid & wb_in.fpr_we & (wb_in.fpr_rd[4:3] == rf_wb_frc_q[4:3])) &
+	wire wb_fp_c_lo = (wb_in.valid & wb_in.fpr_we & (wb_in.fpr_rd[4:3] == rf_wb_frc_q[4:3])) &
 	                                 (wb_in.fpr_rd[2:0] == rf_wb_frc_q[2:0]);
-	(* keep = 1 *) wire wb_fp_c_hi = (wb_in.valid & wb_in.fpr_we & (wb_in.fpr_rd[4:3] == rf_wb_frc_q[4:3])) &
+	wire wb_fp_c_hi = (wb_in.valid & wb_in.fpr_we & (wb_in.fpr_rd[4:3] == rf_wb_frc_q[4:3])) &
 	                                 (wb_in.fpr_rd[2:0] == rf_wb_frc_q[2:0]);
 
 	wire [63:0] rf_fpr_a = {wb_fp_a_hi ? wb_in.fpr_wdata[63:32] : base_fpr_a[63:32],
@@ -763,7 +763,7 @@ module ppc604_id_rf
 	                        wb_fp_c_lo ? wb_in.fpr_wdata[31:0]  : base_fpr_c[31:0]};
 
 	wire ex_slot_free = ~ex_valid_q | ex_ready;
-	(* keep = 1 *) logic [7:0] ex_slot_b;
+	logic [7:0] ex_slot_b;
 	always_comb begin
 		for (int b = 0; b < 8; b++) ex_slot_b[b] = ~ex_valid_q | ex_ready;
 	end
@@ -872,9 +872,9 @@ module ppc604_id_rf
 			wire pend_frc_ff = rf_chk_frc_q    & auto_fpr_pend[rf_pd_frc_q];
 			wire pend_frd_ff = rf_chk_pd_frd_q & auto_fpr_pend[rf_pd_frd_q];
 
-			(* keep = 1 *) wire wb_g0_v = wb_w0_v & ~wb_in.gpr_rd0[5];
-			(* keep = 1 *) wire wb_g1_v = wb_w1_v & ~wb_in.gpr_rd1[5];
-			(* keep = 1 *) wire wb_f_v  = wb_in.valid & wb_in.fpr_we;
+			wire wb_g0_v = wb_w0_v & ~wb_in.gpr_rd0[5];
+			wire wb_g1_v = wb_w1_v & ~wb_in.gpr_rd1[5];
+			wire wb_f_v  = wb_in.valid & wb_in.fpr_we;
 
 			wire live_pend_ra = pend_ra_ff & ~(
 				((wb_g0_v & (wb_in.gpr_rd0[4:3] == rf_pd_ra_q[4:3])) & (wb_in.gpr_rd0[2:0] == rf_pd_ra_q[2:0])) |
@@ -894,65 +894,65 @@ module ppc604_id_rf
 			wire live_pend_frc = pend_frc_ff & ~((wb_f_v & (wb_in.fpr_rd[4:3] == rf_pd_frc_q[4:3])) & (wb_in.fpr_rd[2:0] == rf_pd_frc_q[2:0]));
 			wire live_pend_frd = pend_frd_ff & ~((wb_f_v & (wb_in.fpr_rd[4:3] == rf_pd_frd_q[4:3])) & (wb_in.fpr_rd[2:0] == rf_pd_frd_q[2:0]));
 
-			(* keep = 1 *) wire lp_gpr_w = live_pend_ra | live_pend_rb | live_pend_rc | live_pend_rd;
-			(* keep = 1 *) wire lp_fpr_w = live_pend_fra | live_pend_frb | live_pend_frc | live_pend_frd;
+			wire lp_gpr_w = live_pend_ra | live_pend_rb | live_pend_rc | live_pend_rd;
+			wire lp_fpr_w = live_pend_fra | live_pend_frb | live_pend_frc | live_pend_frd;
 			assign live_pend_gpr = lp_gpr_w;
 			assign live_pend_fpr = lp_fpr_w;
 
 			// Exact <=6-input 6-LUT load-use hazard decomposition (strictly 4 LUT levels into rf_ce_*)
-			(* keep = 1 *) wire ex_gpr_v = haz_in.ex_load_valid & ~haz_in.ex_load_fp & ~haz_in.ex_load_rd[5];
-			(* keep = 1 *) wire d1_gpr_v = haz_in.d1_load_valid & ~haz_in.d1_load_fp & ~haz_in.d1_load_rd[5];
-			(* keep = 1 *) wire d2_gpr_v = d2_ld_v              & ~d2_ld_fp          & ~d2_ld_rd[5];
+			wire ex_gpr_v = haz_in.ex_load_valid & ~haz_in.ex_load_fp & ~haz_in.ex_load_rd[5];
+			wire d1_gpr_v = haz_in.d1_load_valid & ~haz_in.d1_load_fp & ~haz_in.d1_load_rd[5];
+			wire d2_gpr_v = d2_ld_v              & ~d2_ld_fp          & ~d2_ld_rd[5];
 
-			(* keep = 1 *) wire ex_ra_hi = rf_chk_ld_ra_q & ex_gpr_v & (haz_in.ex_load_rd[4:3] == rf_ld_ra_q[4:3]);
-			(* keep = 1 *) wire ex_ra_lo = (haz_in.ex_load_rd[2:0] == rf_ld_ra_q[2:0]);
-			(* keep = 1 *) wire d1_ra_hi = rf_chk_ld_ra_q & d1_gpr_v & (haz_in.d1_load_rd[4:3] == rf_ld_ra_q[4:3]);
-			(* keep = 1 *) wire d1_ra_lo = (haz_in.d1_load_rd[2:0] == rf_ld_ra_q[2:0]);
-			(* keep = 1 *) wire d2_ra_hi = rf_chk_ld_ra_q & d2_gpr_v & (d2_ld_rd[4:3]          == rf_ld_ra_q[4:3]);
-			(* keep = 1 *) wire d2_ra_lo = (d2_ld_rd[2:0]          == rf_ld_ra_q[2:0]);
+			wire ex_ra_hi = rf_chk_ld_ra_q & ex_gpr_v & (haz_in.ex_load_rd[4:3] == rf_ld_ra_q[4:3]);
+			wire ex_ra_lo = (haz_in.ex_load_rd[2:0] == rf_ld_ra_q[2:0]);
+			wire d1_ra_hi = rf_chk_ld_ra_q & d1_gpr_v & (haz_in.d1_load_rd[4:3] == rf_ld_ra_q[4:3]);
+			wire d1_ra_lo = (haz_in.d1_load_rd[2:0] == rf_ld_ra_q[2:0]);
+			wire d2_ra_hi = rf_chk_ld_ra_q & d2_gpr_v & (d2_ld_rd[4:3]          == rf_ld_ra_q[4:3]);
+			wire d2_ra_lo = (d2_ld_rd[2:0]          == rf_ld_ra_q[2:0]);
 
-			(* keep = 1 *) wire ex_rb_hi = rf_chk_ld_rb_q & ex_gpr_v & (haz_in.ex_load_rd[4:3] == rf_ld_rb_q[4:3]);
-			(* keep = 1 *) wire ex_rb_lo = (haz_in.ex_load_rd[2:0] == rf_ld_rb_q[2:0]);
-			(* keep = 1 *) wire d1_rb_hi = rf_chk_ld_rb_q & d1_gpr_v & (haz_in.d1_load_rd[4:3] == rf_ld_rb_q[4:3]);
-			(* keep = 1 *) wire d1_rb_lo = (haz_in.d1_load_rd[2:0] == rf_ld_rb_q[2:0]);
-			(* keep = 1 *) wire d2_rb_hi = rf_chk_ld_rb_q & d2_gpr_v & (d2_ld_rd[4:3]          == rf_ld_rb_q[4:3]);
-			(* keep = 1 *) wire d2_rb_lo = (d2_ld_rd[2:0]          == rf_ld_rb_q[2:0]);
+			wire ex_rb_hi = rf_chk_ld_rb_q & ex_gpr_v & (haz_in.ex_load_rd[4:3] == rf_ld_rb_q[4:3]);
+			wire ex_rb_lo = (haz_in.ex_load_rd[2:0] == rf_ld_rb_q[2:0]);
+			wire d1_rb_hi = rf_chk_ld_rb_q & d1_gpr_v & (haz_in.d1_load_rd[4:3] == rf_ld_rb_q[4:3]);
+			wire d1_rb_lo = (haz_in.d1_load_rd[2:0] == rf_ld_rb_q[2:0]);
+			wire d2_rb_hi = rf_chk_ld_rb_q & d2_gpr_v & (d2_ld_rd[4:3]          == rf_ld_rb_q[4:3]);
+			wire d2_rb_lo = (d2_ld_rd[2:0]          == rf_ld_rb_q[2:0]);
 
-			(* keep = 1 *) wire ex_rc_hi = rf_chk_ld_rc_q & ex_gpr_v & (haz_in.ex_load_rd[4:3] == rf_ld_rc_q[4:3]);
-			(* keep = 1 *) wire ex_rc_lo = (haz_in.ex_load_rd[2:0] == rf_ld_rc_q[2:0]);
-			(* keep = 1 *) wire d1_rc_hi = rf_chk_ld_rc_q & d1_gpr_v & (haz_in.d1_load_rd[4:3] == rf_ld_rc_q[4:3]);
-			(* keep = 1 *) wire d1_rc_lo = (haz_in.d1_load_rd[2:0] == rf_ld_rc_q[2:0]);
-			(* keep = 1 *) wire d2_rc_hi = rf_chk_ld_rc_q & d2_gpr_v & (d2_ld_rd[4:3]          == rf_ld_rc_q[4:3]);
-			(* keep = 1 *) wire d2_rc_lo = (d2_ld_rd[2:0]          == rf_ld_rc_q[2:0]);
+			wire ex_rc_hi = rf_chk_ld_rc_q & ex_gpr_v & (haz_in.ex_load_rd[4:3] == rf_ld_rc_q[4:3]);
+			wire ex_rc_lo = (haz_in.ex_load_rd[2:0] == rf_ld_rc_q[2:0]);
+			wire d1_rc_hi = rf_chk_ld_rc_q & d1_gpr_v & (haz_in.d1_load_rd[4:3] == rf_ld_rc_q[4:3]);
+			wire d1_rc_lo = (haz_in.d1_load_rd[2:0] == rf_ld_rc_q[2:0]);
+			wire d2_rc_hi = rf_chk_ld_rc_q & d2_gpr_v & (d2_ld_rd[4:3]          == rf_ld_rc_q[4:3]);
+			wire d2_rc_lo = (d2_ld_rd[2:0]          == rf_ld_rc_q[2:0]);
 
-			(* keep = 1 *) wire raw_ld_ra = (ex_ra_hi & ex_ra_lo) | (d1_ra_hi & d1_ra_lo) | (d2_ra_hi & d2_ra_lo);
-			(* keep = 1 *) wire raw_ld_rb = (ex_rb_hi & ex_rb_lo) | (d1_rb_hi & d1_rb_lo) | (d2_rb_hi & d2_rb_lo);
-			(* keep = 1 *) wire raw_ld_rc = (ex_rc_hi & ex_rc_lo) | (d1_rc_hi & d1_rc_lo) | (d2_rc_hi & d2_rc_lo);
+			wire raw_ld_ra = (ex_ra_hi & ex_ra_lo) | (d1_ra_hi & d1_ra_lo) | (d2_ra_hi & d2_ra_lo);
+			wire raw_ld_rb = (ex_rb_hi & ex_rb_lo) | (d1_rb_hi & d1_rb_lo) | (d2_rb_hi & d2_rb_lo);
+			wire raw_ld_rc = (ex_rc_hi & ex_rc_lo) | (d1_rc_hi & d1_rc_lo) | (d2_rc_hi & d2_rc_lo);
 
-			(* keep = 1 *) wire ex_fa_hi = haz_in.ex_load_valid & haz_in.ex_load_fp & (haz_in.ex_load_rd[4:3] == rf_ld_fra_q[4:3]);
-			(* keep = 1 *) wire ex_fa_lo = (haz_in.ex_load_rd[2:0] == rf_ld_fra_q[2:0]);
-			(* keep = 1 *) wire d1_fa_hi = haz_in.d1_load_valid & haz_in.d1_load_fp & (haz_in.d1_load_rd[4:3] == rf_ld_fra_q[4:3]);
-			(* keep = 1 *) wire d1_fa_lo = (haz_in.d1_load_rd[2:0] == rf_ld_fra_q[2:0]);
-			(* keep = 1 *) wire d2_fa_hi = d2_ld_v              & d2_ld_fp          & (d2_ld_rd[4:3]          == rf_ld_fra_q[4:3]);
-			(* keep = 1 *) wire d2_fa_lo = (d2_ld_rd[2:0]          == rf_ld_fra_q[2:0]);
+			wire ex_fa_hi = haz_in.ex_load_valid & haz_in.ex_load_fp & (haz_in.ex_load_rd[4:3] == rf_ld_fra_q[4:3]);
+			wire ex_fa_lo = (haz_in.ex_load_rd[2:0] == rf_ld_fra_q[2:0]);
+			wire d1_fa_hi = haz_in.d1_load_valid & haz_in.d1_load_fp & (haz_in.d1_load_rd[4:3] == rf_ld_fra_q[4:3]);
+			wire d1_fa_lo = (haz_in.d1_load_rd[2:0] == rf_ld_fra_q[2:0]);
+			wire d2_fa_hi = d2_ld_v              & d2_ld_fp          & (d2_ld_rd[4:3]          == rf_ld_fra_q[4:3]);
+			wire d2_fa_lo = (d2_ld_rd[2:0]          == rf_ld_fra_q[2:0]);
 
-			(* keep = 1 *) wire ex_fb_hi = haz_in.ex_load_valid & haz_in.ex_load_fp & (haz_in.ex_load_rd[4:3] == rf_ld_frb_q[4:3]);
-			(* keep = 1 *) wire ex_fb_lo = (haz_in.ex_load_rd[2:0] == rf_ld_frb_q[2:0]);
-			(* keep = 1 *) wire d1_fb_hi = haz_in.d1_load_valid & haz_in.d1_load_fp & (haz_in.d1_load_rd[4:3] == rf_ld_frb_q[4:3]);
-			(* keep = 1 *) wire d1_fb_lo = (haz_in.d1_load_rd[2:0] == rf_ld_frb_q[2:0]);
-			(* keep = 1 *) wire d2_fb_hi = d2_ld_v              & d2_ld_fp          & (d2_ld_rd[4:3]          == rf_ld_frb_q[4:3]);
-			(* keep = 1 *) wire d2_fb_lo = (d2_ld_rd[2:0]          == rf_ld_frb_q[2:0]);
+			wire ex_fb_hi = haz_in.ex_load_valid & haz_in.ex_load_fp & (haz_in.ex_load_rd[4:3] == rf_ld_frb_q[4:3]);
+			wire ex_fb_lo = (haz_in.ex_load_rd[2:0] == rf_ld_frb_q[2:0]);
+			wire d1_fb_hi = haz_in.d1_load_valid & haz_in.d1_load_fp & (haz_in.d1_load_rd[4:3] == rf_ld_frb_q[4:3]);
+			wire d1_fb_lo = (haz_in.d1_load_rd[2:0] == rf_ld_frb_q[2:0]);
+			wire d2_fb_hi = d2_ld_v              & d2_ld_fp          & (d2_ld_rd[4:3]          == rf_ld_frb_q[4:3]);
+			wire d2_fb_lo = (d2_ld_rd[2:0]          == rf_ld_frb_q[2:0]);
 
-			(* keep = 1 *) wire ex_fc_hi = haz_in.ex_load_valid & haz_in.ex_load_fp & (haz_in.ex_load_rd[4:3] == rf_ld_frc_q[4:3]);
-			(* keep = 1 *) wire ex_fc_lo = (haz_in.ex_load_rd[2:0] == rf_ld_frc_q[2:0]);
-			(* keep = 1 *) wire d1_fc_hi = haz_in.d1_load_valid & haz_in.d1_load_fp & (haz_in.d1_load_rd[4:3] == rf_ld_frc_q[4:3]);
-			(* keep = 1 *) wire d1_fc_lo = (haz_in.d1_load_rd[2:0] == rf_ld_frc_q[2:0]);
-			(* keep = 1 *) wire d2_fc_hi = d2_ld_v              & d2_ld_fp          & (d2_ld_rd[4:3]          == rf_ld_frc_q[4:3]);
-			(* keep = 1 *) wire d2_fc_lo = (d2_ld_rd[2:0]          == rf_ld_frc_q[2:0]);
+			wire ex_fc_hi = haz_in.ex_load_valid & haz_in.ex_load_fp & (haz_in.ex_load_rd[4:3] == rf_ld_frc_q[4:3]);
+			wire ex_fc_lo = (haz_in.ex_load_rd[2:0] == rf_ld_frc_q[2:0]);
+			wire d1_fc_hi = haz_in.d1_load_valid & haz_in.d1_load_fp & (haz_in.d1_load_rd[4:3] == rf_ld_frc_q[4:3]);
+			wire d1_fc_lo = (haz_in.d1_load_rd[2:0] == rf_ld_frc_q[2:0]);
+			wire d2_fc_hi = d2_ld_v              & d2_ld_fp          & (d2_ld_rd[4:3]          == rf_ld_frc_q[4:3]);
+			wire d2_fc_lo = (d2_ld_rd[2:0]          == rf_ld_frc_q[2:0]);
 
-			(* keep = 1 *) wire raw_ld_fra = (ex_fa_hi & ex_fa_lo) | (d1_fa_hi & d1_fa_lo) | (d2_fa_hi & d2_fa_lo);
-			(* keep = 1 *) wire raw_ld_frb = (ex_fb_hi & ex_fb_lo) | (d1_fb_hi & d1_fb_lo) | (d2_fb_hi & d2_fb_lo);
-			(* keep = 1 *) wire raw_ld_frc = (ex_fc_hi & ex_fc_lo) | (d1_fc_hi & d1_fc_lo) | (d2_fc_hi & d2_fc_lo);
+			wire raw_ld_fra = (ex_fa_hi & ex_fa_lo) | (d1_fa_hi & d1_fa_lo) | (d2_fa_hi & d2_fa_lo);
+			wire raw_ld_frb = (ex_fb_hi & ex_fb_lo) | (d1_fb_hi & d1_fb_lo) | (d2_fb_hi & d2_fb_lo);
+			wire raw_ld_frc = (ex_fc_hi & ex_fc_lo) | (d1_fc_hi & d1_fc_lo) | (d2_fc_hi & d2_fc_lo);
 
 			wire rf_auto_ld_hit = rf_ok_q & ~haz_in.ex_load_valid & ~haz_in.d1_load_valid & rf_auto_ld_sr_q[0];
 
@@ -962,16 +962,16 @@ module ppc604_id_rf
 			                                rf_gpr_need_mask_q[31:0] & (haz_in.gpr_busy_mask[31:0] | auto_gpr_pend)};
 			wire [31:0] fpr_busy_or_pend = rf_fpr_need_mask_q & (haz_in.fpr_busy_mask | auto_fpr_pend);
 
-			(* keep = 1 *) wire ld_grp_gpr = raw_ld_ra | raw_ld_rb | raw_ld_rc;
-			(* keep = 1 *) wire ld_grp_fpr = (rf_chk_fra_q & raw_ld_fra) | (rf_chk_frb_q & raw_ld_frb) | (rf_chk_frc_q & raw_ld_frc);
+			wire ld_grp_gpr = raw_ld_ra | raw_ld_rb | raw_ld_rc;
+			wire ld_grp_fpr = (rf_chk_fra_q & raw_ld_fra) | (rf_chk_frb_q & raw_ld_frb) | (rf_chk_frc_q & raw_ld_frc);
 			wire rf_mask_haz = (|gpr_busy_hits) | (|fpr_busy_hits);
 
-			(* keep = 1 *) wire rf_mp_gpr     = |gpr_busy_or_pend;
-			(* keep = 1 *) wire rf_mp_fpr     = (|fpr_busy_or_pend) | rf_auto_ld_hit;
-			(* keep = 1 *) wire rf_leave_nomp = rf_valid & ex_slot_free & ~rf_mask_haz & ~rf_auto_ld_hit;
-			(* keep = 1 *) wire rf_leave_b_w  = rf_leave_nomp & ~ld_grp_gpr & ~ld_grp_fpr;
-			(* keep = 1 *) wire rf_ce_pay_w   = ~rf_valid | (ex_slot_free & ~rf_mp_gpr & ~rf_mp_fpr & ~ld_grp_gpr & ~ld_grp_fpr);
-			(* keep = 1 *) wire rf_ce_ctl_w   = ~rf_valid | (ex_slot_free & ~rf_mp_gpr & ~rf_mp_fpr & ~ld_grp_gpr & ~ld_grp_fpr);
+			wire rf_mp_gpr     = |gpr_busy_or_pend;
+			wire rf_mp_fpr     = (|fpr_busy_or_pend) | rf_auto_ld_hit;
+			wire rf_leave_nomp = rf_valid & ex_slot_free & ~rf_mask_haz & ~rf_auto_ld_hit;
+			wire rf_leave_b_w  = rf_leave_nomp & ~ld_grp_gpr & ~ld_grp_fpr;
+			wire rf_ce_pay_w   = ~rf_valid | (ex_slot_free & ~rf_mp_gpr & ~rf_mp_fpr & ~ld_grp_gpr & ~ld_grp_fpr);
+			wire rf_ce_ctl_w   = ~rf_valid | (ex_slot_free & ~rf_mp_gpr & ~rf_mp_fpr & ~ld_grp_gpr & ~ld_grp_fpr);
 
 			assign rf_leave_base = rf_leave_b_w;
 			assign rf_ce_pay     = rf_ce_pay_w;
@@ -979,10 +979,10 @@ module ppc604_id_rf
 			assign rf_hazard     = rf_valid & (lp_gpr_w | lp_fpr_w | rf_mask_haz | ld_grp_gpr | ld_grp_fpr | rf_auto_ld_hit);
 			assign rf_can_leave  = rf_leave_nomp & ~ld_grp_gpr & ~ld_grp_fpr & ~lp_gpr_w & ~lp_fpr_w;
 
-			(* keep = 1 *) wire [31:0] gpr_pend_kept = auto_gpr_pend & ~wb_gpr_clr;
-			(* keep = 1 *) wire [31:0] gpr_pend_cand = {32{rf_leave_nomp}} & rf_muldiv_mask_q;
-			(* keep = 1 *) wire [31:0] fpr_pend_kept = auto_fpr_pend & ~wb_fpr_clr;
-			(* keep = 1 *) wire [31:0] fpr_pend_cand = {32{rf_leave_nomp}} & rf_fpu_mask_q;
+			wire [31:0] gpr_pend_kept = auto_gpr_pend & ~wb_gpr_clr;
+			wire [31:0] gpr_pend_cand = {32{rf_leave_nomp}} & rf_muldiv_mask_q;
+			wire [31:0] fpr_pend_kept = auto_fpr_pend & ~wb_fpr_clr;
+			wire [31:0] fpr_pend_cand = {32{rf_leave_nomp}} & rf_fpu_mask_q;
 
 			wire [31:0] next_auto_gpr_pend = gpr_pend_kept |
 			                                 (gpr_pend_cand & {32{~ld_grp_gpr & ~ld_grp_fpr & ~lp_gpr_w & ~lp_fpr_w}});
@@ -1112,8 +1112,8 @@ module ppc604_id_rf
 	endgenerate
 
 	assign rf_ready = rf_ce_ctl;
-	(* keep = 1 *) logic [3:0] rf_pay_b;
-	(* keep = 1 *) logic [3:0] rf_ctl_b;
+	logic [3:0] rf_pay_b;
+	logic [3:0] rf_ctl_b;
 	always_comb begin
 		for (int b = 0; b < 4; b++) begin
 			rf_pay_b[b] = rf_ce_pay;

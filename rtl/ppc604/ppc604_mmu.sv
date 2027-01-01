@@ -335,7 +335,7 @@ module ppc604_mmu #(
 	logic [3:0]            if2_pre_wimg_c;
 	logic                  if2_pre_hit_c, if2_pre_miss_c, if2_pre_fault_c;
 	logic                  if2_pre_prot_c, if2_pre_nx_c, if2_pre_nopage_c;
-	(* keep = 1 *) logic   if2_srr1_prot_c, if2_srr1_nx_c;
+	logic   if2_srr1_prot_c, if2_srr1_nx_c;
 
 	always_comb begin
 		if2_key      = msr_pr_q ? if2_sr_q[29] : if2_sr_q[30];
@@ -449,7 +449,7 @@ module ppc604_mmu #(
 	logic                  d1_tlb_nohint_c, d1_tlb_st_gate_c;
 	logic                  d1_pre_hit_c, d1_pre_miss_c, d1_pre_dsi_c, d1_pre_dsi_st_c, d1_pre_align_c;
 	logic                  d1_pre_prot_c, d1_pre_nopage_c, d1_pre_direct_c, d1_pre_t1op_c, d1_pre_ecx_c;
-	(* keep = 1 *) logic   d1_dsisr_prot_c, d1_dsisr_store_c;
+	logic   d1_dsisr_prot_c, d1_dsisr_store_c;
 
 	always_comb begin
 		d1_key        = msr_pr_q ? d1_sr_q[29] : d1_sr_q[30];

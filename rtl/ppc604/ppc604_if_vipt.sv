@@ -535,8 +535,8 @@ module ppc604_if_vipt
 	// Stage s2 / IF2 BTB, ITT & RAS Resolution (strictly 2 LUT6 levels to btb_hit0/1, 3 LUT6 levels to if2_pred_*)
 	wire fold_ok0     = ~s2_btb_meta0.fold | (~iabr_be_q & ~s2_ep_dirty & s2_btb_ep_ok0 & ic_enable & ~s2_itlb.wimg[2]);
 	wire fold_ok1     = ~s2_btb_meta1.fold | (~iabr_be_q & ~s2_ep_dirty & s2_btb_ep_ok1 & ic_enable & ~s2_itlb.wimg[2]);
-	(* keep = 1 *) wire btb_hit0     = btb_read_valid & (&s2_btb_teq0) & fold_ok0;
-	(* keep = 1 *) wire btb_hit1_raw = btb_read_valid & (&s2_btb_teq1) & fold_ok1;
+	wire btb_hit0     = btb_read_valid & (&s2_btb_teq0) & fold_ok0;
+	wire btb_hit1_raw = btb_read_valid & (&s2_btb_teq1) & fold_ok1;
 	wire btb_hit1     = btb_hit1_raw & ~btb_hit0;
 	wire btb_hit      = btb_hit0 | btb_hit1_raw;
 	wire btb_tag_hit0 = btb_read_valid & (&s2_btb_teq0);
@@ -619,7 +619,7 @@ module ppc604_if_vipt
 
 	// IF1 0-Bubble 8-Entry Fully-Associative Micro-BTB (2-LUT 12-bit IF1 tag + pure-FF full 18-bit upper verify in s1!)
 	wire        if1_ubtb_en   = ~btb_sweep & ~iabr_be_q;
-	(* keep = 1 *) logic [UBTB_N-1:0] if1_ubtb_m;
+	logic [UBTB_N-1:0] if1_ubtb_m;
 	logic [29:0] if1_ubtb_tgt;
 	logic [17:0] if1_ubtb_hi;
 	logic [UBTB_N-1:0] s1_ubtb_m;
@@ -678,8 +678,8 @@ module ppc604_if_vipt
 	wire if2_iabr_match = iabr_be_q & (if2_pc[31:2] == iabr_addr_q) & (iabr_te_q == if2_ir);
 
 	wire if2_unc                  = ~ic_enable | s2_itlb.wimg[2];
-	(* keep = 1 *) wire if2_mqual = (ic_state == IC_PIPE) & if2_valid & ~redir_valid & ~s2_itlb.fault;
-	(* keep = 1 *) wire if2_hqual = if2_mqual & s2_itlb.valid & ~if2_unc;
+	wire if2_mqual = (ic_state == IC_PIPE) & if2_valid & ~redir_valid & ~s2_itlb.fault;
+	wire if2_hqual = if2_mqual & s2_itlb.valid & ~if2_unc;
 	wire if2_fast_hit             = if2_hqual & (way_hit[0] | way_hit[1] | way_hit[2] | way_hit[3]);
 	wire if2_fast_isi             = (ic_state == IC_PIPE) & if2_valid & ~redir_valid & s2_itlb.fault;
 	wire if2_stall                = if2_mqual & (~if2_hqual | (~way_hit[0] & ~way_hit[1] & ~way_hit[2] & ~way_hit[3]));
@@ -823,10 +823,10 @@ module ppc604_if_vipt
 	wire is_isi_out    = if2_fast_isi | itlb_wait_isi;
 
 	// Replicated s1 -> s2 M10K output latch enables (FF-to-FF s2_stall, <= 1 LUT on M10K data)
-	(* keep = 1 *) wire s2_ce_ic = (((ic_state == IC_PIPE) & ~if2_stall) |
+	wire s2_ce_ic = (((ic_state == IC_PIPE) & ~if2_stall) |
 	                                ((ic_state == IC_ITLB_WAIT) & ~inv_busy) |
 	                                (ic_state == IC_SYN_WAIT));
-	(* keep = 1 *) wire s2_ce_bp = ((ic_state == IC_PIPE) & ~if2_stall);
+	wire s2_ce_bp = ((ic_state == IC_PIPE) & ~if2_stall);
 
 	wire [19:0] s1_cmp_rpn   = (ic_state == IC_SYN_WAIT) ? miss_rpn : itlb_in.rpn;
 
