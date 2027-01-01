@@ -84,6 +84,15 @@ set_instance_assignment -name OPTIMIZATION_TECHNIQUE AREA -to "emu:emu|hps_io:hp
 set_instance_assignment -name OPTIMIZATION_TECHNIQUE AREA -to "emu:emu|pll_cfg:pll_cfg"
 set_instance_assignment -name OPTIMIZATION_TECHNIQUE AREA -to "audio_out:audio_out"
 set_instance_assignment -name OPTIMIZATION_TECHNIQUE AREA -to "pll_hdmi_adj:pll_hdmi_adj"
+set_instance_assignment -name OPTIMIZATION_TECHNIQUE AREA -to "emu:emu|IBMRS6K7248_system:system|ppc604_core:gen_ppc604_v2.cpu|ppc604_spr_pmu_wb:u_spr_pmu_wb"
+set_instance_assignment -name OPTIMIZATION_TECHNIQUE AREA -to "emu:emu|IBMRS6K7248_system:system|ppc604_core:gen_ppc604_v2.cpu|ppc604_div_r4:u_div_r4"
+set_instance_assignment -name OPTIMIZATION_TECHNIQUE AREA -to "emu:emu|IBMRS6K7248_system:system|IBMRS6K7248_enetbox:enetbox"
+set_instance_assignment -name OPTIMIZATION_TECHNIQUE AREA -to "emu:emu|IBMRS6K7248_system:system|IBMRS6K7248_machine:machine|IBMRS6K7248_joy:joy"
+set_instance_assignment -name OPTIMIZATION_TECHNIQUE AREA -to "emu:emu|IBMRS6K7248_system:system|IBMRS6K7248_machine:machine|IBMRS6K7248_mpu401:mpu"
+set_instance_assignment -name OPTIMIZATION_TECHNIQUE AREA -to "emu:emu|IBMRS6K7248_system:system|IBMRS6K7248_machine:machine|IBMRS6K7248_uart:com1"
+set_instance_assignment -name OPTIMIZATION_TECHNIQUE AREA -to "emu:emu|IBMRS6K7248_system:system|IBMRS6K7248_machine:machine|IBMRS6K7248_uart:com2"
+set_instance_assignment -name OPTIMIZATION_TECHNIQUE AREA -to "emu:emu|IBMRS6K7248_system:system|IBMRS6K7248_machine:machine|IBMRS6K7248_s3:s3|IBMRS6K7248_s3ge:engine"
+set_instance_assignment -name OPTIMIZATION_TECHNIQUE AREA -to "emu:emu|IBMRS6K7248_system:system|IBMRS6K7248_scsitgt:scsi"
 
 
 # CD audio: the CD drive's player (PLAY AUDIO from CUE/BIN and CHD images; needs the ibmrs6k Main); comment out to leave it out
