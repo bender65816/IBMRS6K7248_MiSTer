@@ -460,6 +460,7 @@ module ppc604_dcache_vipt #(
 	(* maxfan = 32 *) logic [1:0] sb_count;
 	(* maxfan = 32 *) logic [1:0] sb_comm_cnt_q;    // Registered committed-entry count
 	(* maxfan = 32 *) logic       sb_has_comm_q;    // Registered (sb_comm_cnt_q != 0)
+	logic                         sb_any_other_comm_q; // Registered |(sb_comm_q & (sb_unc_q | ~sb_way_valid_q))
 
 	// lwarx / stwcx. 32-byte physical reservation granule
 	logic                  resv_valid_q;
@@ -531,7 +532,7 @@ module ppc604_dcache_vipt #(
 		S_PRI_TAG     = (28'd1 << B_PRI_TAG)
 	} dc_state_t;
 
-	(* syn_encoding = "user" *) dc_state_t state;
+	(* syn_encoding = "user", maxfan = 32 *) dc_state_t state;
 	dc_state_t             fsm_next_state_q;
 	dc_state_t             fsm_tag_ret_state_q;
 	logic [WAYS-1:0]       fsm_way_pinned_q;
@@ -1174,8 +1175,8 @@ module ppc604_dcache_vipt #(
 	wire [SB_SLOTS-1:0] sb_slot_other_c    = sb_comm_q & ~sb_slot_bg_ok_q;
 	wire sb_head_comm_other                = sb_slot_other_c[sb_head];
 
-	// Mux-free committed-other check across all 4 SB slots (severs sb_head mux from ex_ready/d1_op_q!)
-	wire sb_any_other_comm = |(sb_comm_q & (sb_unc_q | ~sb_way_valid_q));
+	// Registered committed-other flag across all SB slots (100% severs sb_unc_q, p0_st_way_v_q & sb_head from ex_ready!)
+	wire sb_any_other_comm = sb_any_other_comm_q;
 
 	// 3-LUT 0-Stall S_IDLE Dual-Port M10K Background Drain with Silicon RDW & In-Flight Load Guard:
 	// Conservative 3-bit set-modulo match (set[2:0]) guarantees 0 M10K RDW collisions and 0 premature D1A/D1B pops
@@ -1207,11 +1208,15 @@ module ppc604_dcache_vipt #(
 	                           (d1b_valid_q & d1b_stale_q) | (~d1b_valid_q & d1a_valid_q & d1a_stale_q) |
 	                           (saved_cnt_q != 2'd0) | (d2_valid_q & d2_need_fsm & ~wb_flush));
 
-	assign ex_ready = state[B_IDLE] & ~d2_blocking &
-	                  (saved_cnt_q == 2'd0) &
-	                  ~(d1b_valid_q & d1b_stale_q) &
-	                  ~(d1a_valid_q & d1a_stale_q) &
-	                  ~urgent_bg & ~wb_flush;
+	// 2-LUT ex_ready with late cross-module snoop_req & wb_flush isolated at the final 1-LUT6!
+	wire ex_urg_nosnp_c = ptw_req | hid0_dcfi | dcfi_pend_q | sb_full_backpressure | sb_any_other_comm_q;
+	(* keep *) wire ex_local_ok_c =
+		state[B_IDLE] & (saved_cnt_q == 2'd0) &
+		~(d1b_valid_q & d1b_stale_q) &
+		~(d1a_valid_q & d1a_stale_q) & ~ex_urg_nosnp_c;
+	wire d2_noblk_h1_c = ~d2_valid_q | (wb_ready & (d2_fast_imm_q | (~d2_non_spec_blk & d2_body_h1)));
+	wire d2_noblk_h0_c = ~d2_valid_q | (wb_ready & (d2_fast_imm_q | (~d2_non_spec_blk & d2_body_h0)));
+	assign ex_ready    = ex_local_ok_c & (d2_eff_hit_fast ? d2_noblk_h1_c : d2_noblk_h0_c) & ~snoop_req & ~wb_flush;
 
 	wire ex_launch = ex_valid & ex_ready;
 
@@ -2258,6 +2263,7 @@ module ppc604_dcache_vipt #(
 			sb_count            <= 2'd0;
 			sb_comm_cnt_q       <= 2'd0;
 			sb_has_comm_q       <= 1'b0;
+			sb_any_other_comm_q <= 1'b0;
 			resv_valid_q        <= 1'b0;
 			pf_pend_q           <= 1'b0;
 			fsm_owner_q         <= 2'd0;
@@ -2315,8 +2321,8 @@ module ppc604_dcache_vipt #(
 				automatic logic                next_tail, next_cptr;
 				automatic logic [1:0]          nxt_way_v;
 				automatic logic [1:0]          next_cnt, next_ccnt, kept_cnt, commit_inc, push_inc;
-				automatic logic [SB_SLOTS-1:0] kept_vec;
-				automatic logic                is_kept, will_commit;
+				automatic logic [SB_SLOTS-1:0] kept_vec, next_other_vec;
+				automatic logic                is_kept, next_comm_i, will_commit;
 
 				do_push_any = d2_store_push_ok;
 				push_inc    = do_push_any ? (d2_pass2_q ? 2'd2 : 2'd1) : 2'd0;
@@ -2335,9 +2341,13 @@ module ppc604_dcache_vipt #(
 					          (sb_comm_q[i] |
 					           (will_commit & (((i != 0) == sb_commit_ptr) | sb_pair_q[sb_commit_ptr])));
 					kept_vec[i]        = is_kept;
+					next_comm_i        = wb_flush ? is_kept
+					                              : (~sb_push_slot[i] & is_kept & ~(coal_bwd_c & ((i != 0) == coal_cptr_c)));
+					next_other_vec[i]  = next_comm_i & (sb_unc_q[i] | ~sb_way_valid_q[i] | sb_slot_way_inv_c[i]);
 					sb_slot_bg_ok_q[i] <= ~sb_push_slot[i] & is_kept & ~(coal_bwd_c & ((i != 0) == coal_cptr_c)) &
 					                      ~sb_unc_q[i] & sb_way_valid_q[i] & ~sb_slot_way_inv_c[i];
 				end
+				sb_any_other_comm_q <= |next_other_vec;
 				kept_cnt = {1'b0, kept_vec[0]} + {1'b0, kept_vec[1]};
 
 				if (wb_flush) begin
@@ -3264,6 +3274,13 @@ module ppc604_dcache_vipt #(
 		if (~reset & (sb_slot_bg_ok_q != (sb_valid_q & sb_comm_q & ~sb_unc_q & sb_way_valid_q)))
 			$fatal(1, "sb_slot_bg_ok_q mismatch: got=%02b exp=%02b",
 			       sb_slot_bg_ok_q, (sb_valid_q & sb_comm_q & ~sb_unc_q & sb_way_valid_q));
+		if (~reset & (sb_any_other_comm_q != (|(sb_comm_q & (sb_unc_q | ~sb_way_valid_q)))))
+			$fatal(1, "sb_any_other_comm_q mismatch: got=%0b exp=%0b",
+			       sb_any_other_comm_q, (|(sb_comm_q & (sb_unc_q | ~sb_way_valid_q))));
+		if (~reset & (ex_ready != (state[B_IDLE] & ~d2_blocking & (saved_cnt_q == 2'd0) &
+		                           ~(d1b_valid_q & d1b_stale_q) & ~(d1a_valid_q & d1a_stale_q) &
+		                           ~urgent_bg & ~wb_flush)))
+			$fatal(1, "ex_ready cofactored mismatch");
 		if (~reset & ~wb_flush & state[B_IDLE] & d2_valid_q & d2_resolved_q &
 		    ((d2_oth_res_lve_c | d2_st_res_lve_c) != (d2_retiring | d2_step_pass2)))
 			$fatal(1, "d2_resolved_q cofactored leaving-idle mismatch!");
