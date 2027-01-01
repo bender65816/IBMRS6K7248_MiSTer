@@ -296,6 +296,8 @@ module ppc604_if_vipt
 
 	logic        if2_valid;
 	logic        s2_did_s1_jump_q;
+	logic        s2_did_s1_fixup_q;
+	logic        s2_was_ubtb_hit_q;
 	logic [31:0] if2_pc;
 	logic        if2_le;
 	logic        if2_ir;
@@ -579,7 +581,7 @@ module ppc604_if_vipt
 	wire [31:0] if2_pred_pc   = btb_hit0 ? way0_pred : (btb_hit1_raw ? way1_pred : if2_pc4);
 	wire        if2_pred_jump = btb_hit0 ? (s2_btb_meta0.count[1] | s2_btb_meta0.cf) :
 	                                       (btb_hit1_raw & (s2_btb_meta1.count[1] | s2_btb_meta1.cf));
-	// Early s1 BTB/RAS jump prediction (cuts predicted-taken & folded branch penalty from 2 bubbles -> 1 bubble!)
+	// Early s1 BTB/RAS jump prediction (parallel per-way decode -> <= 4 LUT6 levels post-M10K, 0 s1 M10K->uBTB path!)
 	// ITT indirects & RAS-hazard returns fall back seamlessly to if2 via if2_need_fixup = (if2_pred_jump ^ s2_did_s1_jump_q).
 	wire [3:0]  s1_btb_teq0_c = {
 		(btb_meta_ram0.tag[19:14] == s1_pc_w[31:26]),
@@ -598,14 +600,15 @@ module ppc604_if_vipt
 	wire        s1_btb_en_c   = btb_read_valid & ~btb_sweep & ~fold_wrap & ~s1_ep_inc & ~iabr_be_q;
 	wire        s1_fold_ok0_c = ~btb_meta_ram0.fold | (s1_ep_ok0_c & ic_enable);
 	wire        s1_fold_ok1_c = ~btb_meta_ram1.fold | (s1_ep_ok1_c & ic_enable);
-	wire        s1_hit0_c     = s1_btb_en_c & (&s1_btb_teq0_c) & s1_fold_ok0_c;
-	wire        s1_hit1_c     = s1_btb_en_c & (&s1_btb_teq1_c) & s1_fold_ok1_c & ~s1_hit0_c;
+	wire        s1_hit0_raw   = s1_btb_en_c & (&s1_btb_teq0_c) & s1_fold_ok0_c;
+	wire        s1_hit1_raw   = s1_btb_en_c & (&s1_btb_teq1_c) & s1_fold_ok1_c;
 	wire        s1_ras_ok_c   = ~ras_sync_q & ~ras_if2_call_q & ~ras_if2_ret_q & ras_nonempty;
-	wire        s1_use0_c     = s1_hit0_c & ~btb_meta_ram0.itt & (~btb_meta_ram0.ret | s1_ras_ok_c) &
+	wire        s1_jmp0_c     = ~btb_meta_ram0.itt & (~btb_meta_ram0.ret | s1_ras_ok_c) &
 	                            (btb_meta_ram0.count[1] | btb_meta_ram0.cf);
-	wire        s1_use1_c     = s1_hit1_c & ~btb_meta_ram1.itt & (~btb_meta_ram1.ret | s1_ras_ok_c) &
+	wire        s1_jmp1_c     = ~btb_meta_ram1.itt & (~btb_meta_ram1.ret | s1_ras_ok_c) &
 	                            (btb_meta_ram1.count[1] | btb_meta_ram1.cf);
-	wire        s1_pred_jump  = s1_use0_c | s1_use1_c;
+	wire        s1_pred_jump  = s1_hit0_raw ? s1_jmp0_c : (s1_hit1_raw & s1_jmp1_c);
+	wire [31:0] s1_pc4_c      = {s1_pc4_w, 2'b00};
 	wire [31:0] s1_pc8_c      = {s1_pc8_w, 2'b00};
 	wire [31:0] s1_w0_pc_c    = btb_meta_ram0.count[1]
 	                            ? (btb_meta_ram0.ret ? ras_read_target : {btb_target_ram0, 2'b00})
@@ -613,22 +616,20 @@ module ppc604_if_vipt
 	wire [31:0] s1_w1_pc_c    = btb_meta_ram1.count[1]
 	                            ? (btb_meta_ram1.ret ? ras_read_target : {btb_target_ram1, 2'b00})
 	                            : s1_pc8_c;
-	wire [31:0] s1_pred_pc    = s1_use0_c ? s1_w0_pc_c : s1_w1_pc_c;
-	wire [31:0] s1_pc4_c      = {s1_pc4_w, 2'b00};
 	wire        if2_need_fixup = if2_pred_jump ^ s2_did_s1_jump_q;
 
-	// IF1 0-Bubble 8-Entry Fully-Associative Micro-BTB (2-LUT 12-bit IF1 tag + pure-FF full 18-bit upper verify in s1!)
+	// IF1 0-Bubble 4-Entry Fully-Associative Micro-BTB (trained in s2 from pure registered BTB FFs!)
 	wire        if1_ubtb_en   = ~btb_sweep & ~iabr_be_q;
 	logic [UBTB_N-1:0] if1_ubtb_m;
 	logic [29:0] if1_ubtb_tgt;
 	logic [17:0] if1_ubtb_hi;
-	logic [UBTB_N-1:0] s1_ubtb_m;
+	logic [UBTB_N-1:0] s2_ubtb_m;
 	always_comb begin
 		if1_ubtb_tgt = 30'd0;
 		if1_ubtb_hi  = 18'd0;
 		for (int k = 0; k < UBTB_N; k++) begin
 			if1_ubtb_m[k] = ubtb_v_q[k] & (ubtb_pc_q[k][11:0] == pc_f[13:2]);
-			s1_ubtb_m[k]  = ubtb_v_q[k] & (ubtb_pc_q[k] == s1_pc_w);
+			s2_ubtb_m[k]  = ubtb_v_q[k] & (ubtb_pc_q[k] == if2_pc[31:2]);
 			if (if1_ubtb_m[k]) begin
 				if1_ubtb_tgt |= ubtb_tgt_q[k];
 				if1_ubtb_hi  |= ubtb_pc_q[k][29:12];
@@ -637,15 +638,27 @@ module ppc604_if_vipt
 	end
 	wire        if1_ubtb_hit  = if1_ubtb_en & (|if1_ubtb_m);
 	wire        if1_ubtb_tkn  = |(if1_ubtb_m & ubtb_tkn_q);
+	wire [31:0] pc_f_if1      = if1_can_go ? (if1_ubtb_hit ? {if1_ubtb_tgt, 2'b00} : (pc_f + 32'd4)) : pc_f;
 
-	wire        s1_elig0_c    = s1_use0_c & ~btb_meta_ram0.call & ~btb_meta_ram0.ret & ~btb_meta_ram0.ctr;
-	wire        s1_elig1_c    = s1_use1_c & ~btb_meta_ram1.call & ~btb_meta_ram1.ret & ~btb_meta_ram1.ctr;
-	wire        s1_ubtb_elig  = s1_elig0_c | s1_elig1_c;
-	wire        s1_ubtb_tkn_c = s1_elig0_c ? btb_meta_ram0.count[1] : btb_meta_ram1.count[1];
-	wire        s1_ubtb_hi_ok = (s1_ubtb_hi_q == s1_pc_w[31:14]);
-	wire        s1_ubtb_match = s1_ubtb_hit_q & s1_ubtb_hi_ok & s1_ubtb_elig & (s1_ubtb_tkn_q == s1_ubtb_tkn_c);
-	wire        s1_need_fixup = s1_pred_jump ? ~s1_ubtb_match : s1_ubtb_hit_q;
-	wire [31:0] s1_fixup_pc   = s1_pred_jump ? s1_pred_pc : s1_pc4_c;
+	wire        s1_ubtb_hi_ok = s1_ubtb_hit_q & (s1_ubtb_hi_q == s1_pc_w[31:14]);
+	wire        s1_um0_ok     = s1_ubtb_hi_ok & ~btb_meta_ram0.call & ~btb_meta_ram0.ret & ~btb_meta_ram0.ctr &
+	                            (s1_ubtb_tkn_q == btb_meta_ram0.count[1]);
+	wire        s1_um1_ok     = s1_ubtb_hi_ok & ~btb_meta_ram1.call & ~btb_meta_ram1.ret & ~btb_meta_ram1.ctr &
+	                            (s1_ubtb_tkn_q == btb_meta_ram1.count[1]);
+	wire        s1_fix0_c     = s1_jmp0_c ? ~s1_um0_ok : s1_ubtb_hit_q;
+	wire        s1_fix1_c     = s1_jmp1_c ? ~s1_um1_ok : s1_ubtb_hit_q;
+	wire [31:0] s1_fpc0_c     = s1_jmp0_c ? s1_w0_pc_c : s1_pc4_c;
+	wire [31:0] s1_fpc1_c     = s1_jmp1_c ? s1_w1_pc_c : s1_pc4_c;
+	wire        s1_need_fixup = s1_hit0_raw ? s1_fix0_c : (s1_hit1_raw ? s1_fix1_c : s1_ubtb_hit_q);
+	wire [31:0] s1_next_pc_c  = s1_hit0_raw ? (s1_fix0_c ? s1_fpc0_c : pc_f_if1) :
+	                            s1_hit1_raw ? (s1_fix1_c ? s1_fpc1_c : pc_f_if1) :
+	                                          (s1_ubtb_hit_q ? s1_pc4_c : pc_f_if1);
+
+	wire        if2_ubtb_elig  = btb_hit & ~btb_meta_hit.itt & ~btb_meta_hit.call &
+	                             ~btb_meta_hit.ret & ~btb_meta_hit.ctr &
+	                             (btb_meta_hit.count[1] | btb_meta_hit.cf);
+	wire        if2_ubtb_tkn_c = btb_meta_hit.count[1];
+	wire [29:0] if2_ubtb_tgt_c = btb_meta_hit.count[1] ? btb_target : (if2_pc[31:2] + 30'd2);
 
 	// Stage s2 / IF2 Tag Compare, 4:1 Way Mux, IABR & ISI (100% FF-to-FF; shared with IC_SYN_CHK)
 	wire [2:0]  if2_munged_word = if2_pc[4:2] ^ {2'b00, if2_le};
@@ -1011,9 +1024,11 @@ module ppc604_if_vipt
 
 			IC_PIPE: begin
 				if (redir_valid) begin
-					s1_valid         <= 1'b0;
-					if2_valid        <= 1'b0;
-					s2_did_s1_jump_q <= 1'b0;
+					s1_valid          <= 1'b0;
+					if2_valid         <= 1'b0;
+					s2_did_s1_jump_q  <= 1'b0;
+					s2_did_s1_fixup_q <= 1'b0;
+					s2_was_ubtb_hit_q <= 1'b0;
 				end else if (if2_stall) begin
 					s1_valid       <= 1'b0;
 					s1_wlsb_way_q  <= {4{if2_pc[2] ^ if2_le}};
@@ -1035,12 +1050,16 @@ module ppc604_if_vipt
 					end
 				end else if (if2_valid & (if2_need_fixup | if2_fast_isi)) begin
 					// ITT/RAS fallback jump, s1/s2 mismatch fixup, or ISI squashes speculative s1 & IF1
-					s1_valid         <= 1'b0;
-					if2_valid        <= 1'b0;
-					s2_did_s1_jump_q <= 1'b0;
+					s1_valid          <= 1'b0;
+					if2_valid         <= 1'b0;
+					s2_did_s1_jump_q  <= 1'b0;
+					s2_did_s1_fixup_q <= 1'b0;
+					s2_was_ubtb_hit_q <= 1'b0;
 				end else begin
-					if2_valid        <= s1_valid;
-					s2_did_s1_jump_q <= s1_valid & s1_pred_jump;
+					if2_valid         <= s1_valid;
+					s2_did_s1_jump_q  <= s1_valid & s1_pred_jump;
+					s2_did_s1_fixup_q <= s1_valid & s1_need_fixup;
+					s2_was_ubtb_hit_q <= s1_valid & s1_ubtb_hit_q;
 					if (s1_valid) begin
 						if2_pc        <= {s1_pc_w, 2'b00};
 						if2_le        <= s1_le;
@@ -1192,7 +1211,7 @@ module ppc604_if_vipt
 			fq_count <= 2'd0;
 		end
 
-		// Next PC update (0-bubble IF1 uBTB + 1-bubble s1 BTB/RAS fixup + if2 ITT/RAS fallback!)
+		// Next PC update (unconditional ENA=1 load removes s1_need_fixup from 32-FF LAB clock enable!)
 		if (reset) begin
 			pc_f <= reset_pc;
 		end else if (redir_valid) begin
@@ -1202,41 +1221,39 @@ module ppc604_if_vipt
 				pc_f <= if2_pc4;
 			else if (if2_valid & if2_need_fixup)
 				pc_f <= if2_pred_pc;
-			else if (~if2_stall & s1_valid & s1_need_fixup)
-				pc_f <= s1_fixup_pc;
-			else if (~if2_stall & if1_can_go)
-				pc_f <= if1_ubtb_hit ? {if1_ubtb_tgt, 2'b00} : (pc_f + 32'd4);
+			else if (~if2_stall)
+				pc_f <= s1_valid ? s1_next_pc_c : pc_f_if1;
 		end else if (itlb_wait_isi) begin
 			pc_f <= if2_pc4;
 		end else if ((ic_state == IC_ANS) & ~miss_kill) begin
 			pc_f <= fill_snoop_hit ? if2_pc : if2_pred_pc;
 		end
 
-		// 4-entry fully-associative IF1 uBTB training & invalidation (ZERO if2 path into ubtb_pc/tgt_q!)
+		// 4-entry fully-associative IF1 uBTB training in s2 (100% pure FF-to-FF; ZERO s1 M10K path!)
 		if (reset | btb_sweep | fold_wrap | s1_ep_inc) begin
 			ubtb_v_q   <= '0;
 			ubtb_tkn_q <= '0;
 			if (reset) ubtb_rr_q <= 2'd0;
-		end else if ((ic_state == IC_PIPE) & ~redir_valid & s1_valid) begin
-			if (s1_ubtb_elig) begin
-				if (s1_need_fixup) begin
-					if (|s1_ubtb_m) begin
+		end else if ((ic_state == IC_PIPE) & ~redir_valid & ~if2_stall & if2_valid & ~if2_fast_isi) begin
+			if (if2_ubtb_elig) begin
+				if (s2_did_s1_fixup_q) begin
+					if (|s2_ubtb_m) begin
 						for (int k = 0; k < UBTB_N; k++) begin
-							if (s1_ubtb_m[k]) begin
-								ubtb_tkn_q[k] <= s1_ubtb_tkn_c;
-								ubtb_tgt_q[k] <= s1_pred_pc[31:2];
+							if (s2_ubtb_m[k]) begin
+								ubtb_tkn_q[k] <= if2_ubtb_tkn_c;
+								ubtb_tgt_q[k] <= if2_ubtb_tgt_c;
 							end
 						end
 					end else begin
 						ubtb_v_q[ubtb_rr_q]   <= 1'b1;
-						ubtb_tkn_q[ubtb_rr_q] <= s1_ubtb_tkn_c;
-						ubtb_pc_q[ubtb_rr_q]  <= s1_pc_w;
-						ubtb_tgt_q[ubtb_rr_q] <= s1_pred_pc[31:2];
+						ubtb_tkn_q[ubtb_rr_q] <= if2_ubtb_tkn_c;
+						ubtb_pc_q[ubtb_rr_q]  <= if2_pc[31:2];
+						ubtb_tgt_q[ubtb_rr_q] <= if2_ubtb_tgt_c;
 						ubtb_rr_q             <= ubtb_rr_q + 2'd1;
 					end
 				end
-			end else if (s1_ubtb_hit_q) begin
-				ubtb_v_q <= ubtb_v_q & ~s1_ubtb_m;
+			end else if (s2_was_ubtb_hit_q) begin
+				ubtb_v_q <= ubtb_v_q & ~s2_ubtb_m;
 			end
 		end
 
@@ -1250,9 +1267,11 @@ module ppc604_if_vipt
 			snoop_ep_q       <= 1'b0;
 			icbi_ack_q       <= 1'b0;
 			fill_snoop_hit   <= 1'b0;
-			s1_valid         <= 1'b0;
-			if2_valid        <= 1'b0;
-			s2_did_s1_jump_q <= 1'b0;
+			s1_valid          <= 1'b0;
+			if2_valid         <= 1'b0;
+			s2_did_s1_jump_q  <= 1'b0;
+			s2_did_s1_fixup_q <= 1'b0;
+			s2_was_ubtb_hit_q <= 1'b0;
 			miss_kill        <= 1'b0;
 			itlb_wait_cnt    <= 2'd0;
 			fq_head          <= 1'b0;
@@ -1558,10 +1577,11 @@ module ppc604_if_vipt
 	end
 
 	// synthesis translate_off
+	wire  [31:0] dbg_s1_pred_pc = (s1_hit0_raw & s1_jmp0_c) ? s1_w0_pc_c : s1_w1_pc_c;
 	logic [31:0] dbg_s2_s1_pred_pc_q;
 	always_ff @(posedge clk) begin
 		if ((ic_state == IC_PIPE) & ~redir_valid & ~if2_stall & ~(if2_valid & (if2_need_fixup | if2_fast_isi)) & s1_valid)
-			dbg_s2_s1_pred_pc_q <= s1_pred_pc;
+			dbg_s2_s1_pred_pc_q <= dbg_s1_pred_pc;
 		if (~reset & ~redir_valid & (ic_state == IC_PIPE) & if2_valid & s2_did_s1_jump_q & if2_fast_hit & if2_pred_jump) begin
 			if (if2_pred_pc != dbg_s2_s1_pred_pc_q)
 				$fatal(1, "ppc604_if_vipt: s1 pred_pc %08x != if2 pred_pc %08x at pc=%08x",

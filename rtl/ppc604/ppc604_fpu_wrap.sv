@@ -679,7 +679,15 @@ logic                   f_is_div_end_q;
 (* maxfan = 24 *) logic out_v_dup_q;
 
 // ---- F_S1 (algn_only fast bypass) / F_S2 partial product sum & coarse alignment ----
-wire [78:0] p_hi_sum_w = {pp_hh, pp_ll[53:27]} + {26'd0, pp_lh} + {26'd0, pp_hl};
+wire [78:0] p_csa_a    = {pp_hh, pp_ll[53:27]};
+wire [52:0] p_csa_s    = p_csa_a[52:0] ^ pp_lh ^ pp_hl;
+wire [52:0] p_csa_cy   = (p_csa_a[52:0] & pp_lh) | (p_csa_a[52:0] & pp_hl) | (pp_lh & pp_hl);
+wire [78:0] p_opx      = {p_csa_a[78:53], p_csa_s};
+wire [78:0] p_opy      = {25'd0, p_csa_cy, 1'b0};
+wire [40:0] p_lo41     = {1'b0, p_opx[39:0]} + {1'b0, p_opy[39:0]};
+wire [38:0] p_hi39_c0  = p_opx[78:40] + p_opy[78:40];
+wire [39:0] p_hi39_c1r = {p_opx[78:40], 1'b1} + {p_opy[78:40], 1'b1};
+wire [78:0] p_hi_sum_w = {p_lo41[40] ? p_hi39_c1r[39:1] : p_hi39_c0, p_lo41[39:0]};
 wire [78:0] p_hi79_s2  = p_zero_f      ? 79'd0 :
                          f_is_s1_add_q ? {1'b0, mx, 25'd0} : p_hi_sum_w;
 
@@ -773,22 +781,36 @@ logic                       r_sticky;
 (* maxfan = 24 *) logic [5:0] lz_sh_q;
 logic                       rzero_q;
 
-// ---- B_ADD1 -> B_ADD2: 2-halves native hardware carry chains (<= 83 bits/chain, 0 internal routing breaks) ----
-wire         eff_sub  = eff_sub_q;
-wire [82:0]  add_p83  = {4'd0, p_hi79_q};
-wire [83:0]  a1_lo84  = {1'b0, add_p83} + {1'b0, zal_rhs_hi_q[82:0]} + {83'd0, a1_c0_q};
-wire         a1_c110  = a1_lo84[83];
-wire [51:0]  a1_hi_p1 = zal_rhs_hi_q[134:83] + 52'd1;
-wire [161:0] raw162_w = {
+// ---- B_ADD1 -> B_ADD2: <= 42-bit carry-select / zero-detect hardware carry chains (<= 2.5 LABs/chain) ----
+wire         eff_sub    = eff_sub_q;
+wire [82:0]  add_p83    = {4'd0, p_hi79_q};
+wire [43:0]  a1_lo_raw  = {1'b0, add_p83[41:0], 1'b1} + {1'b0, zal_rhs_hi_q[41:0], a1_c0_q};
+wire [41:0]  a1_lo42    = a1_lo_raw[42:1];
+wire         a1_c42     = a1_lo_raw[43];
+wire [41:0]  a1_mid_c0  = {1'b0, add_p83[82:42]} + {1'b0, zal_rhs_hi_q[82:42]};
+wire [42:0]  a1_mid_c1r = {1'b0, add_p83[82:42], 1'b1} + {1'b0, zal_rhs_hi_q[82:42], 1'b1};
+wire [41:0]  a1_mid42   = a1_c42 ? a1_mid_c1r[42:1] : a1_mid_c0;
+wire         a1_c110    = a1_mid42[41];
+wire         a1_top_c26 = &zal_rhs_hi_q[108:83];
+wire [25:0]  a1_top_lo  = zal_rhs_hi_q[108:83]  + 26'd1;
+wire [25:0]  a1_top_hi  = zal_rhs_hi_q[134:109] + 26'd1;
+wire [51:0]  a1_hi_p1   = {a1_top_c26 ? a1_top_hi : zal_rhs_hi_q[134:109], a1_top_lo};
+wire [161:0] raw162_w   = {
 	a1_c110 ? a1_hi_p1 : zal_rhs_hi_q[134:83],
-	a1_lo84[82:0],
+	a1_mid42[40:0],
+	a1_lo42,
 	a1_b0_q
 };
 wire add_need_comp_w = eff_sub & (zal_hi_nz_q | ~a1_c110);
 
-wire [81:0]  c2_lo82   = {1'b0, ~r_q[80:0]} + 82'd1;
-wire [80:0]  c2_hi_p1  = ~r_q[161:81] + 81'd1;
-wire [161:0] comp162_w = {c2_lo82[81] ? c2_hi_p1 : ~r_q[161:81], c2_lo82[80:0]};
+wire         c2_z0     = (r_q[40:0]   == 41'd0);
+wire         c2_z1     = (r_q[81:41]  == 41'd0);
+wire         c2_z2     = (r_q[121:82] == 40'd0);
+wire [40:0]  c2_s0     = ~r_q[40:0]    + 41'd1;
+wire [40:0]  c2_s1     = ~r_q[81:41]   + {40'd0, c2_z0};
+wire [39:0]  c2_s2     = ~r_q[121:82]  + {39'd0, c2_z0 & c2_z1};
+wire [39:0]  c2_s3     = ~r_q[161:122] + {39'd0, c2_z0 & c2_z1 & c2_z2};
+wire [161:0] comp162_w = {c2_s3, c2_s2, c2_s1, c2_s0};
 
 wire [7:0] add_plz      = p_hi79_q[78] ? 8'd55 : 8'd56;
 wire [7:0] add_lz_eff   = (sr < add_plz) ? sr : add_plz;
@@ -1166,7 +1188,10 @@ logic        sh2_all1_lo_q, sh2_all1_hi_q;
 logic        sh2_all0_lo_q, sh2_all0_hi_q;
 wire         sh2_all1_d_w = sh2_all1_lo_q & sh2_all1_hi_q;
 wire         sh2_all0_d_w = sh2_all0_lo_q & sh2_all0_hi_q;
-wire [64:0]  kr_sh_w      = {1'b0, k_q} + {64'd0, rnd_up_sh};
+wire         k_lo32_all1  = &k_q[31:0];
+wire [31:0]  kr_sh_lo32   = k_q[31:0] + {31'd0, rnd_up_sh};
+wire [32:0]  kr_sh_hi33   = {1'b0, k_q[63:32]} + {32'd0, rnd_up_sh & k_lo32_all1};
+wire [64:0]  kr_sh_w      = {kr_sh_hi33, kr_sh_lo32};
 wire         kr52_sh_w    = k_q[52] ^ (rnd_up_sh & sh2_all1_d_w);
 wire         fz_sh_d_w    = rnd_up_sh ? sh2_all1_d_w : sh2_all0_d_w;
 
