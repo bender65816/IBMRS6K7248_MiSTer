@@ -141,6 +141,7 @@ module ppc604_dcache_vipt #(
 	input  wire         wb_ready,
 	input  wire         wb_older_busy,    // 1 while WB holds an older unretired faultable op
 	output logic [63:0] d2_rdata,
+	output logic [31:0] d2_rdata_fp_lo,
 	output logic        d2_rdata_denorm,  // Single-precision denormal flag for WB lfs
 	output logic        d2_stwcx_ok,      // stwcx. reservation hit outcome for CR0
 	output logic        d2_store_alloc,   // Allocated speculative Store Buffer entry awaiting wb_store_commit
@@ -1011,6 +1012,16 @@ module ppc604_dcache_vipt #(
 		.m_byte_3   (d2_m_byte[3])
 	);
 
+	(* keep *) wire [31:0] d2_rdata_fp_lo_w;
+	genvar gk_fp;
+	generate
+		for (gk_fp = 0; gk_fp < 4; gk_fp++) begin : g_rdata_fp_lo
+			assign d2_rdata_fp_lo_w[8*gk_fp +: 8] = d2_use_m_q[gk_fp]
+			                                        ? d2_m_byte[gk_fp]
+			                                        : (d2_bsel_p0_q[gk_fp] ? d2_pass0_dw_q[8*gk_fp +: 8] : 8'h00);
+		end
+	endgenerate
+
 	always_comb begin
 		for (int k = 0; k < 2; k++) begin
 			d2_rdata_comb[8*k +: 8] = d2_use_m_q[k]
@@ -1041,6 +1052,7 @@ module ppc604_dcache_vipt #(
 	end
 
 	assign d2_rdata        = d2_rdata_comb;
+	assign d2_rdata_fp_lo  = d2_rdata_fp_lo_w;
 	assign d2_rdata_denorm = d2_mrg_lfs_p[4] & d2_mrg_lfs_p[3] & (d2_mrg_lfs_p[2] | d2_mrg_lfs_p[1] | d2_mrg_lfs_p[0]);
 
 	// D2 Store 2-stage 4:1 + 2:1 cyclic 64-bit byte barrel rotator & registered byte-enable

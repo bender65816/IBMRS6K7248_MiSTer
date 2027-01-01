@@ -74,7 +74,21 @@ set_instance_assignment -name PHYSICAL_SYNTHESIS_COMBO_LOGIC_FOR_AREA ON -to "em
 set_instance_assignment -name PHYSICAL_SYNTHESIS_COMBO_LOGIC_FOR_AREA ON -to "emu:emu|IBMRS6K7248_system:system|ppc604_core:gen_ppc604_v2.cpu|ppc604_mmu:u_mmu"
 set_instance_assignment -name REMOVE_REDUNDANT_LOGIC_CELLS OFF -to "emu:emu|IBMRS6K7248_system:system|ppc604_core:gen_ppc604_v2.cpu|*en_lc*"
 set_instance_assignment -name REMOVE_REDUNDANT_LOGIC_CELLS OFF -to "emu:emu|IBMRS6K7248_system:system|ppc604_core:gen_ppc604_v2.cpu|ppc604_dcache_vipt:u_dcache|*cam_lc*"
-set_instance_assignment -name QII_AUTO_PACKED_REGISTERS OFF -to "emu:emu|IBMRS6K7248_system:system|ppc604_core:gen_ppc604_v2.cpu|ex_ea_q*"
+set_instance_assignment -name QII_AUTO_PACKED_REGISTERS AUTO -to "emu:emu|IBMRS6K7248_system:system|ppc604_core:gen_ppc604_v2.cpu|ex_ea_q*"
+set_instance_assignment -name QII_AUTO_PACKED_REGISTERS AUTO -to "emu:emu|IBMRS6K7248_system:system|ppc604_core:gen_ppc604_v2.cpu|ex_fast_val_q*"
+set_instance_assignment -name ALLOW_SYNCH_CTRL_USAGE OFF -to "emu:emu|IBMRS6K7248_system:system|ppc604_core:gen_ppc604_v2.cpu|ex_ea_q*"
+set_instance_assignment -name ALLOW_SYNCH_CTRL_USAGE OFF -to "emu:emu|IBMRS6K7248_system:system|ppc604_core:gen_ppc604_v2.cpu|ex_fast_val_q*"
+set_instance_assignment -name ALLOW_SYNCH_CTRL_USAGE OFF -to "emu:emu|IBMRS6K7248_system:system|ppc604_core:gen_ppc604_v2.cpu|ex_fast_cr_val_q*"
+set_instance_assignment -name ALLOW_SYNCH_CTRL_USAGE OFF -to "emu:emu|IBMRS6K7248_system:system|ppc604_core:gen_ppc604_v2.cpu|ex_fop_*_q*"
+set_global_assignment -name MUX_RESTRUCTURE OFF -entity ppc604_ea_csel_mux
+set_global_assignment -name AUTO_RESOURCE_SHARING OFF -entity ppc604_ea_csel_mux
+set_global_assignment -name OPTIMIZATION_TECHNIQUE SPEED -entity ppc604_ea_csel_mux
+set_global_assignment -name MUX_RESTRUCTURE OFF -entity ppc604_fast_val_csel_mux
+set_global_assignment -name AUTO_RESOURCE_SHARING OFF -entity ppc604_fast_val_csel_mux
+set_global_assignment -name OPTIMIZATION_TECHNIQUE SPEED -entity ppc604_fast_val_csel_mux
+set_global_assignment -name MUX_RESTRUCTURE OFF -entity ppc604_is_gpr_byp
+set_global_assignment -name AUTO_RESOURCE_SHARING OFF -entity ppc604_is_gpr_byp
+set_global_assignment -name OPTIMIZATION_TECHNIQUE SPEED -entity ppc604_is_gpr_byp
 set_instance_assignment -name ALLOW_SYNCH_CTRL_USAGE OFF -to "emu:emu|IBMRS6K7248_system:system|ppc604_core:gen_ppc604_v2.cpu|ppc604_id_rf:u_id_rf|id_dec_q*"
 set_instance_assignment -name PHYSICAL_SYNTHESIS_REGISTER_RETIMING OFF -to "emu:emu|IBMRS6K7248_system:system|ppc604_core:gen_ppc604_v2.cpu|is_*_eq*_q*"
 set_instance_assignment -name PHYSICAL_SYNTHESIS_REGISTER_RETIMING OFF -to "emu:emu|IBMRS6K7248_system:system|ppc604_core:gen_ppc604_v2.cpu|ppc604_is_fop_bank:u_is_fop_bank|is_fop_*_q*"
@@ -95,7 +109,6 @@ set_instance_assignment -name PHYSICAL_SYNTHESIS_COMBO_LOGIC_FOR_AREA OFF -to "e
 set_instance_assignment -name PHYSICAL_SYNTHESIS_REGISTER_RETIMING OFF -to "emu:emu|IBMRS6K7248_system:system|IBMRS6K7248_machine:machine"
 set_instance_assignment -name PHYSICAL_SYNTHESIS_REGISTER_RETIMING OFF -to "emu:emu|IBMRS6K7248_system:system|IBMRS6K7248_scsitgt:scsi"
 set_instance_assignment -name PHYSICAL_SYNTHESIS_REGISTER_RETIMING OFF -to "emu:emu|IBMRS6K7248_system:system|IBMRS6K7248_enetbox:enetbox"
-set_instance_assignment -name PHYSICAL_SYNTHESIS_REGISTER_RETIMING OFF -to "emu:emu|IBMRS6K7248_system:system|IBMRS6K7248_s3video:s3video"
 set_instance_assignment -name PHYSICAL_SYNTHESIS_REGISTER_RETIMING OFF -to "emu:emu|IBMRS6K7248_opl:opl"
 
 # Entity-targeted area synthesis on 60 MHz bus peripherals and cold blocks; keep SPEED globally for

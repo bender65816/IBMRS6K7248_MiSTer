@@ -132,6 +132,7 @@ module ppc_mem_tb (
 	wire [31:0] ptw_rdata;
 	wire        d1a_fast_ld_valid_unused;
 	wire [31:0] d1a_fast_ld_rdata_unused;
+	wire [31:0] d2_rdata_fp_lo_unused;
 	wire        ex_ready_noblk_unused;
 	wire        ex_d2_idle_unused;
 
@@ -259,6 +260,7 @@ module ppc_mem_tb (
 		.wb_ready          (wb_ready),
 		.wb_older_busy     (wb_older_busy),
 		.d2_rdata          (d2_rdata),
+		.d2_rdata_fp_lo    (d2_rdata_fp_lo_unused),
 		.d2_rdata_denorm   (d2_rdata_denorm),
 		.d2_stwcx_ok       (d2_stwcx_ok),
 		.d2_store_alloc    (d2_store_alloc),
@@ -289,7 +291,7 @@ module ppc_mem_tb (
 		.pmu_dcache_stall  (pmu_dcache_stall)
 	);
 
-	wire _unused_tb = &{1'b0, d1a_fast_ld_valid_unused, d1a_fast_ld_rdata_unused, ex_ready_noblk_unused, ex_d2_idle_unused};
+	wire _unused_tb = &{1'b0, d1a_fast_ld_valid_unused, d1a_fast_ld_rdata_unused, d2_rdata_fp_lo_unused, ex_ready_noblk_unused, ex_d2_idle_unused};
 
 endmodule
 
