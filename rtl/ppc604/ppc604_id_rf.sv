@@ -206,15 +206,15 @@ module ppc604_id_rf
 	logic        rf_first;
 	logic        rf_last;
 	(* dont_merge, maxfan = 48 *) logic rf_held;
-	logic [31:0] rf_held_a, rf_held_b, rf_held_c, rf_held_mask;
+	// Mutually-exclusive stall operand hold registers: fa={gpr_b,gpr_a}|fpr_a, fb={32'd0,gpr_c}|fpr_b, fc={mask,32'd0}|fpr_c
 	logic [63:0] rf_held_fa, rf_held_fb, rf_held_fc;
 
 	// Dedicated fanout-isolated hazard-mask, load-compare, WB-bypass & parity FFs
 	(* dont_merge *) logic        rf_ra_odd_q, rf_rb_odd_q, rf_rc_odd_q;
-	(* dont_merge *) logic [5:0]  rf_wb_ex_ra_q, rf_wb_ex_rb_q, rf_wb_ex_rc_q;
+	logic [5:0]                   rf_wb_ex_ra_q, rf_wb_ex_rb_q, rf_wb_ex_rc_q;
 	logic                         rf_wb_ex_ra_en_q, rf_wb_ex_rb_en_q;
 	logic [5:0]                   rf_wb_hd_ra_q, rf_wb_hd_rb_q, rf_wb_hd_rc_q;
-	(* dont_merge *) logic [4:0]  rf_wb_fra_q, rf_wb_frb_q, rf_wb_frc_q;
+	logic [4:0]                   rf_wb_fra_q, rf_wb_frb_q, rf_wb_frc_q;
 	(* dont_merge *) logic [32:0] rf_gpr_need_mask_q;
 	(* dont_merge *) logic [31:0] rf_fpr_need_mask_q;
 	(* dont_merge *) logic [4:0]  rf_ld_ra_q, rf_ld_rb_q, rf_ld_rc_q;
@@ -682,9 +682,9 @@ module ppc604_id_rf
 	                        rf_rc_odd_q ? (rdw_odd_c ? rdw_odd_data : gpr_odd_qc) :
 	                                      (rdw_even_c ? rdw_even_data : gpr_even_qc);
 
-	wire [31:0] base_gpr_a = rf_held ? rf_held_a : ram_gpr_a;
-	wire [31:0] base_gpr_b = rf_held ? rf_held_b : ram_gpr_b;
-	wire [31:0] base_gpr_c = rf_held ? rf_held_c : ram_gpr_c;
+	wire [31:0] base_gpr_a = rf_held ? rf_held_fa[31:0]  : ram_gpr_a;
+	wire [31:0] base_gpr_b = rf_held ? rf_held_fa[63:32] : ram_gpr_b;
+	wire [31:0] base_gpr_c = rf_held ? rf_held_fb[31:0]  : ram_gpr_c;
 
 	// Separate 2-LUT-packed WB bypass cones for rf_held_* vs ex_pkt_q.op_* (3 LUTs total from wb_in)
 	wire wb_hd_a1 = (wb_in.valid & wb_in.gpr_we1 & (wb_in.gpr_rd1[5:4] == rf_wb_hd_ra_q[5:4])) &
@@ -735,7 +735,7 @@ module ppc604_id_rf
 		end
 	endgenerate
 
-	wire [31:0] rf_mask_val = rf_held ? rf_held_mask : mask_rom_q;
+	wire [31:0] rf_mask_val = rf_held ? rf_held_fc[63:32] : mask_rom_q;
 
 	wire [63:0] base_fpr_a = rf_held ? rf_held_fa : (rdw_fpr_a ? rdw_fpr_data : fpr_qa);
 	wire [63:0] base_fpr_b = rf_held ? rf_held_fb : (rdw_fpr_b ? rdw_fpr_data : fpr_qb);
@@ -763,9 +763,11 @@ module ppc604_id_rf
 	                        wb_fp_c_lo ? wb_in.fpr_wdata[31:0]  : base_fpr_c[31:0]};
 
 	wire ex_slot_free = ~ex_valid_q | ex_ready;
-	(* keep *) logic [7:0] ex_slot_b;
+	(* keep *) logic [1:0] ex_slot_g;
+	logic [7:0] ex_slot_b;
 	always_comb begin
-		for (int b = 0; b < 8; b++) ex_slot_b[b] = ~ex_valid_q | ex_ready;
+		for (int g = 0; g < 2; g++) ex_slot_g[g] = ~ex_valid_q | ex_ready;
+		for (int b = 0; b < 8; b++) ex_slot_b[b] = ex_slot_g[b >> 2];
 	end
 
 	// Fast xer_byte_cnt-free & u_seq-adder-free incoming register index wires
@@ -1112,12 +1114,14 @@ module ppc604_id_rf
 	endgenerate
 
 	assign rf_ready = rf_ce_ctl;
-	(* keep *) logic [3:0] rf_pay_b;
-	(* keep *) logic [3:0] rf_ctl_b;
+	(* keep *) logic [1:0] rf_ctl_g;
+	logic [3:0] rf_pay_b;
+	logic [3:0] rf_ctl_b;
 	always_comb begin
+		for (int g = 0; g < 2; g++) rf_ctl_g[g] = rf_ce_ctl;
 		for (int b = 0; b < 4; b++) begin
-			rf_pay_b[b] = rf_ce_pay;
-			rf_ctl_b[b] = rf_ce_ctl;
+			rf_pay_b[b] = AUTO_SCOREBOARD ? rf_ce_pay : rf_ctl_g[b >> 1];
+			rf_ctl_b[b] = rf_ctl_g[b >> 1];
 		end
 	end
 
@@ -1131,9 +1135,11 @@ module ppc604_id_rf
 	assign id_take      = id_valid & ~seq_skid_valid & ~id_hold_xer;
 	assign id_leave     = id_take & (id_last | ~id_dec_q.valid | id_pkt.isi_fault);
 	assign id_slot_free = ~id_valid | id_leave;
-	(* keep *) logic [3:0] id_ce_b;
+	(* keep *) logic [1:0] id_ce_g;
+	logic [3:0] id_ce_b;
 	always_comb begin
-		for (int b = 0; b < 4; b++) id_ce_b[b] = ~id_valid | id_leave;
+		for (int g = 0; g < 2; g++) id_ce_g[g] = ~id_valid | id_leave;
+		for (int b = 0; b < 4; b++) id_ce_b[b] = id_ce_g[b >> 1];
 	end
 
 	// Packed 3x64b EX-output operand snoop when AUTO_SCOREBOARD == 0 (saves 160 FFs & keeps held ex_pkt_q coherent with wb_in!)
@@ -1223,7 +1229,7 @@ module ppc604_id_rf
 	                     ex_ld_gpr_v, d1_ld_gpr_v, d2_ld_gpr_v, ex_ld_fpr_v, d1_ld_fpr_v, d2_ld_fpr_v,
 	                     ex_op_a_next, ex_op_b_next, ex_op_c_next, rf_cr_sel_out,
 	                     rf_wb_ex_ra_en_q, rf_wb_ex_rb_en_q,
-	                     ex_pack_fa_n, ex_pack_fb_n, ex_pack_fc_n, ex_slot_b[4:3],
+	                     ex_pack_fa_n, ex_pack_fb_n, ex_pack_fc_n, ex_slot_b[4:3], rf_pay_b[3],
 	                     id_pkt.insn, seq_skid_pkt.insn, rf_pkt.insn};
 
 	// Pipeline Registers (100% reset-free wide data payloads)
@@ -1292,14 +1298,10 @@ module ppc604_id_rf
 			seq_skid_v_fp_q  <= 1'b1;
 		end
 
-		// Stall operand hold registers load unconditionally (CE = 1'b1)
-		rf_held_a    <= rf_gpr_a;
-		rf_held_b    <= rf_gpr_b;
-		rf_held_c    <= rf_gpr_c;
-		rf_held_mask <= rf_mask_val;
-		rf_held_fa   <= rf_fpr_a;
-		rf_held_fb   <= rf_fpr_b;
-		rf_held_fc   <= rf_fpr_c;
+		// Stall operand hold registers load unconditionally (CE = 1'b1; mutually-exclusive GPR/FPR/mask sharing)
+		rf_held_fa <= rf_uop_q.fra_rd             ? rf_fpr_a : {rf_gpr_b, rf_gpr_a};
+		rf_held_fb <= rf_uop_q.rc_rd              ? {32'd0, rf_gpr_c} : rf_fpr_b;
+		rf_held_fc <= (rf_uop_q.unit == UNIT_FPU) ? rf_fpr_c : {rf_mask_val, 32'd0};
 
 		// RF Stage latch & scoreboard bits
 		rf_valid <= rf_ce_ctl ? rf_in_valid : (~rf_leave_base | live_pend_gpr | live_pend_fpr);

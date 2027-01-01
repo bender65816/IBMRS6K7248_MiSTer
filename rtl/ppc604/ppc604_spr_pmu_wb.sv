@@ -19,6 +19,9 @@
 //   0x1300 IABR Instruction Address Breakpoint
 
 module ppc604_spr_pmu_wb
+#(
+	parameter bit CORE_FAST_LR_CTR_MFFS = 1'b0
+)
 (
 	input  logic        clk,
 	input  logic        reset,
@@ -302,7 +305,7 @@ always_comb begin
 	// 2-level factored group muxes (exact for all valid SPRs; cuts 1 LUT level off wb_spr -> wr_q.gpr_wdata0!)
 	case (wb_spr[4:3])
 		2'b00:   spr_grp_a = xer;
-		2'b01:   spr_grp_a = wb_spr[0] ? ctr : lr;
+		2'b01:   spr_grp_a = CORE_FAST_LR_CTR_MFFS ? 32'd0 : (wb_spr[0] ? ctr : lr);
 		2'b10:   spr_grp_a = wb_spr[2] ? dec_r : (wb_spr[0] ? dar : dsisr);
 		default: spr_grp_a = wb_spr[1] ? (wb_spr[0] ? srr1 : srr0) : sdr1;
 	endcase
@@ -344,7 +347,7 @@ always_comb begin
 		SYS_MFCR:  sys_rdata = cr;
 		SYS_MFMSR: sys_rdata = msr;
 		SYS_MFSR:  sys_rdata = sr_rd;
-		SYS_MFFS:  sys_rdata = fpscr;
+		SYS_MFFS:  sys_rdata = CORE_FAST_LR_CTR_MFFS ? spr_rdata : fpscr;
 		default:   sys_rdata = spr_rdata;
 	endcase
 end
