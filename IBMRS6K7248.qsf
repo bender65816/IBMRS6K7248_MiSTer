@@ -59,9 +59,11 @@ set_instance_assignment -name AUTO_RESOURCE_SHARING OFF -to "ascal:ascal"
 set_instance_assignment -name MUX_RESTRUCTURE OFF -to "ascal:ascal"
 set_instance_assignment -name QII_AUTO_PACKED_REGISTERS AUTO -to "ascal:ascal"
 set_instance_assignment -name PHYSICAL_SYNTHESIS_REGISTER_RETIMING OFF -to "ascal:ascal"
+set_instance_assignment -name PHYSICAL_SYNTHESIS_REGISTER_DUPLICATION ON -to "ascal:ascal"
 set_instance_assignment -name PHYSICAL_SYNTHESIS_COMBO_LOGIC_FOR_AREA OFF -to "ascal:ascal"
 set_instance_assignment -name AUTO_RESOURCE_SHARING OFF -to "osd:hdmi_osd"
 set_instance_assignment -name MUX_RESTRUCTURE OFF -to "osd:hdmi_osd"
+set_instance_assignment -name PHYSICAL_SYNTHESIS_REGISTER_DUPLICATION ON -to "osd:hdmi_osd"
 set_instance_assignment -name PHYSICAL_SYNTHESIS_COMBO_LOGIC_FOR_AREA OFF -to "osd:hdmi_osd"
 set_instance_assignment -name PHYSICAL_SYNTHESIS_COMBO_LOGIC_FOR_AREA OFF -to "emu:emu|IBMRS6K7248_system:system|ppc604_core:gen_ppc604_v2.cpu"
 
@@ -134,6 +136,18 @@ set_global_assignment -name OPTIMIZATION_TECHNIQUE AREA -entity pll_hdmi_adj
 set_global_assignment -name OPTIMIZATION_TECHNIQUE AREA -entity pll_cfg_hdmi
 set_global_assignment -name OPTIMIZATION_TECHNIQUE AREA -entity mt32pi
 set_global_assignment -name OPTIMIZATION_TECHNIQUE AREA -entity f2sdram_safe_terminator
+set_global_assignment -name OPTIMIZATION_TECHNIQUE AREA -entity vga_out
+set_global_assignment -name OPTIMIZATION_TECHNIQUE AREA -entity emu
+set_global_assignment -name OPTIMIZATION_TECHNIQUE AREA -entity video_scale_int
+set_global_assignment -name OPTIMIZATION_TECHNIQUE AREA -entity video_freak
+set_global_assignment -name OPTIMIZATION_TECHNIQUE AREA -entity jtopl_sh_rst
+set_global_assignment -name OPTIMIZATION_TECHNIQUE AREA -entity sys_umul
+set_global_assignment -name OPTIMIZATION_TECHNIQUE AREA -entity sys_udiv
+set_global_assignment -name OPTIMIZATION_TECHNIQUE AREA -entity i2c
+set_global_assignment -name OPTIMIZATION_TECHNIQUE AREA -entity mcp23009
+set_global_assignment -name OPTIMIZATION_TECHNIQUE AREA -entity IBMRS6K7248_pll_ctrl
+set_global_assignment -name OPTIMIZATION_TECHNIQUE AREA -entity spdif
+set_global_assignment -name OPTIMIZATION_TECHNIQUE AREA -entity sigma_delta_dac
 
 
 # CD audio: the CD drive's player (PLAY AUDIO from CUE/BIN and CHD images; needs the ibmrs6k Main); comment out to leave it out
