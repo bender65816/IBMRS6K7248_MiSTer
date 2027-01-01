@@ -1465,9 +1465,9 @@ wire        is_fast_z_w  = ~(|is_z_vec);
 wire [31:0] is_exts_res  = is_dec.ic.ext_byte ? {{24{is_op_a[7]}},  is_op_a[7:0]} :
                                                 {{16{is_op_a[15]}}, is_op_a[15:0]};
 
-// Fast-IS 0-bubble immediate rlwinm (slwi/srwi/clrlwi/extlwi/rotlwi using prefetched M10K rot_mask!)
-wire [4:0]  is_sh5       = is_pkt.insn[15:11];
-logic [31:0] is_rl_s1, is_rl_s2, is_rl_s3;
+// Fast-IS 0-bubble immediate rlwinm (s3 stage folded directly into 1-LUT6 is_fast_val_w!)
+wire [4:0]  is_sh5 = is_pkt.insn[15:11];
+logic [31:0] is_rl_s1, is_rl_s2;
 always_comb begin
 	case (is_sh5[1:0])
 		2'd1:    is_rl_s1 = {is_op_a[30:0], is_op_a[31]};
@@ -1481,7 +1481,6 @@ always_comb begin
 		2'd3:    is_rl_s2 = {is_rl_s1[19:0], is_rl_s1[31:20]};
 		default: is_rl_s2 = is_rl_s1;
 	endcase
-	is_rl_s3 = (is_sh5[4] ? {is_rl_s2[15:0], is_rl_s2[31:16]} : is_rl_s2) & is_fop_c_q[63:32];
 end
 
 // Registered D1A -> EX (1-bubble 32-bit integer L1D hit!) + D2 -> EX (int miss + 64-bit lfd) load forwarding
@@ -1559,14 +1558,16 @@ wire        is_br_ctr_dec_w = is_br_ctr_dec_q;
 wire        is_fast_ctr_v   = ~is_fast_lr_v & ~is_pre_exc & ~is_uses_ld_ab_fast & (is_br_ctr_dec_q | is_mtctr_q);
 // Single shared 32-bit adder for fast LR (pc+4) and CTR (ctr-1) updates (mutually exclusive -> saves 30-bit adder!)
 wire [31:0] is_br_spr_sum   = (is_dec.br_lk ? is_pkt.pc : is_ctr_in) + (is_dec.br_lk ? 32'd4 : 32'hFFFF_FFFF);
-// Dedicated Fast-IS integer/SPR feeder for ex_fast_val_q (no FPU is_fop_c or L1D dc_d2_rdata muxing!)
-wire [31:0] is_fc_spr_w     = (is_dec.br_lk | is_br_ctr_dec_q) ? is_br_spr_sum :
-                              (is_mtlr_q | is_mtctr_q)         ? is_op_a       :
-                              is_mflr_q                        ? is_lr_in      :
-                              is_mfctr_q                       ? is_ctr_in     :
-                              is_fast_log_q                    ? is_log_res    : is_exts_res;
-wire [31:0] is_fast_val_w   = is_fast_rot_q                  ? is_rl_s3     :
-                              (is_fast_add_q | is_fast_ea_q) ? is_add_or_ea : is_fc_spr_w;
+// Dedicated Fast-IS integer/SPR feeder for ex_fast_val_q (rot s3 + final mux folded into ONE 6-input LUT6!)
+wire [31:0] is_fc_spr_w      = (is_dec.br_lk | is_br_ctr_dec_q) ? is_br_spr_sum :
+                               (is_mtlr_q | is_mtctr_q)         ? is_op_a       :
+                               is_mflr_q                        ? is_lr_in      :
+                               is_mfctr_q                       ? is_ctr_in     :
+                               is_fast_log_q                    ? is_log_res    : is_exts_res;
+wire [31:0] is_fast_nonrot_w = (is_fast_add_q | is_fast_ea_q) ? is_add_or_ea : is_fc_spr_w;
+wire [31:0] is_fast_val_w    = is_fast_rot_q
+                               ? ((is_sh5[4] ? {is_rl_s2[15:0], is_rl_s2[31:16]} : is_rl_s2) & is_fop_c_q[63:32])
+                               : is_fast_nonrot_w;
 
 // ---- Ultra-Flat Pure-FF 5-Bit Tag IS RAW + Hazard Tree (ZERO 32-bit FPR bitmaps!) ----
 wire raw_gpr_ex      = ex_v  & ex_gbusy_q & (is_ex_gb_eq_a_q | is_ex_gb_eq_b_q | is_ex_gb_eq_c_q);
@@ -2209,7 +2210,15 @@ always_comb begin
 	for (int b = 0; b < 8; b++)   is_en_b[b] = is_en_g[b >> 2];
 	for (int b = 8; b < 11; b++)  is_en_b[b] = is_en_g[2];
 end
-wire is_load_en       = is_en_b[8];
+wire is_load_en;
+`ifdef VERILATOR
+assign is_load_en = is_go_free2_w | (is_go_mem_d1_w & dc_ex_ready) | (is_go_fast_hit_w & dc_d2_resp_valid) |
+                    (is_go_mem_hit_w & dc_ex_ready & dc_d2_resp_valid);
+`else
+wire is_rf_en_in_w = is_go_free2_w | (is_go_mem_d1_w & dc_ex_ready) | (is_go_fast_hit_w & dc_d2_resp_valid) |
+                     (is_go_mem_hit_w & dc_ex_ready & dc_d2_resp_valid);
+lcell u_is_rf_en_lc (.in(is_rf_en_in_w), .out(is_load_en));
+`endif
 // 1-FF RF->IS skid handshake to u_id_rf: 100% severs u_dcache & IS from u_id_rf with 0 latency penalty!
 assign ex_ready_to_rf = ~rf_held_rf_q;
 
@@ -2318,6 +2327,8 @@ ppc604_dcache_vipt u_dcache (
 	.sb_drain_empty     (dc_sb_drain_empty),
 	.ex_valid           (dc_ex_valid),
 	.ex_is_mem_ff       (ex_v & ex_q.is_mem),
+	.ex_rdw_set2        (ex_ea_q[6:5]),
+	.ex_rdw_force       (ex_use_ea_add_q),
 	.ex_ready           (dc_ex_ready),
 	.ex_ea              (dc_ex_ea),
 	.ex_insn            (dc_ex_insn),

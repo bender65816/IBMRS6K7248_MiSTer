@@ -206,6 +206,8 @@ module ppc_mem_tb (
 		.sb_drain_empty    (sb_drain_empty),
 		.ex_valid          (ex_valid),
 		.ex_is_mem_ff      (ex_valid),
+		.ex_rdw_set2       (ex_ea[6:5]),
+		.ex_rdw_force      (1'b0),
 		.ex_ready          (ex_ready),
 		.ex_ea             (ex_ea),
 		.ex_insn           (ex_insn),

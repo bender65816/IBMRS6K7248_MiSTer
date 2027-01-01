@@ -44,6 +44,8 @@ module ppc604_dcache_vipt #(
 	// EX -> D1 pipeline request port
 	input  wire         ex_valid,
 	input  wire         ex_is_mem_ff,     // Pure-FF superset of ex_valid for 1-LUT ex_rdw_haz_c (cuts dcache->core->dcache loop!)
+	input  wire  [1:0]  ex_rdw_set2,      // Pure-FF ex_ea_q[6:5] for carry-free ex_rdw_haz_c
+	input  wire         ex_rdw_force,     // Pure-FF ex_use_ea_add_q (conservatively suppresses BG drain on load-dep EA)
 	output logic        ex_ready,
 	input  wire  [31:0] ex_ea,            // Unmunged effective address from EX AGU
 	input  wire  [31:0] ex_insn,          // Raw instruction word for MPC604 0x0600 DSISR encoding
@@ -379,7 +381,7 @@ module ppc604_dcache_vipt #(
 	logic                  d2_bsel_hi_p0_q;
 	logic [7:0]            d2_st_dw_be_q;
 	logic [SB_SLOTS-1:0]   d2_sb_pa_hit_q;
-	logic [7:0]            d2_sb_any_byte_q;
+	(* dont_merge, maxfan = 8 *) logic [7:0] d2_sb_any_byte_q;
 	(* maxfan = 12 *) logic d2_sb_sel_slot_q [0:7];
 	logic                  d2_resv_match_q;
 	logic                  d2_is_stwcx_q;
@@ -1184,7 +1186,7 @@ module ppc604_dcache_vipt #(
 	wire coal_hold_head = wb_store_commit & (sb_commit_ptr != sb_head) &
 	                      sb_valid_q[sb_commit_ptr] & ~sb_comm_q[sb_commit_ptr] &
 	                      sb_coal_prev_ok_q[sb_commit_ptr];
-	wire ex_rdw_haz_c  = ex_is_mem_ff &              (ex_ea[6:5]     == sb_head_ex_set2_q);
+	wire ex_rdw_haz_c  = ex_is_mem_ff & (ex_rdw_force | (ex_rdw_set2 == sb_head_ex_set2_q));
 	wire d1a_ld_haz_c  = d1a_valid_q & d1a_op_q.rd & (d1a_haz_set2_q == sb_head_set2_q);
 	wire d1b_ld_haz_c  = d1b_valid_q & d1b_op_q.rd & (d1b_haz_set2_q == sb_head_set2_q);
 	wire d2_ld_head_c  = d2_valid_q  & d2_op_q.rd  & d2_sb_pa_hit_q[sb_head];
