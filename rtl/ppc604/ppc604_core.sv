@@ -1287,14 +1287,12 @@ wire        d2_ld_hit_a   = d2_ld_fwd_v     & is_d2_ld_eq_a_q;
 wire        d2_any_hit_a  = d2_hit_a        | d2_ld_hit_a;
 wire        wb0_hit_a     = wb_fwd0_v       & is_wb0_eq_a_q;
 wire        wb1_hit_a     = wb_fwd1_v       & is_wb1_eq_a_q;
-wire [31:0] a_ex_d1_w     = ex_hit_a  ? ex_fast_val_q : d1_rd_val_lo;
 wire [31:0] a_d1b_w       = (d1b_hit_a & d1b_q.upd_we) ? d1b_q.aux32 : d1b_q.rd_val[31:0];
 wire [31:0] a_d2_w        = (d2_hit_a  & d2_q.upd_we)  ? d2_q.aux32  : d2_q.rd_val[31:0];
 wire [31:0] a_wb_w        = wb0_hit_a ? wb_q.rd_val[31:0] : wb_q.aux32;
-wire        a_hi_hit      = ex_hit_a  | d1_hit_a  | d1b_any_hit_a;
-wire [31:0] a_hi_data     = (ex_hit_a | d1_hit_a) ? a_ex_d1_w : a_d1b_w;
+wire        a_ex_d1_hit   = ex_hit_a  | d1_hit_a;
+wire        a_hi_hit      = a_ex_d1_hit | d1b_any_hit_a;
 wire [31:0] a_lo_data     = d2_any_hit_a ? a_d2_w : ((wb0_hit_a | wb1_hit_a) ? a_wb_w : is_fop_a_q[31:0]);
-wire [31:0] is_op_a       = a_hi_hit  ? a_hi_data : a_lo_data;
 
 wire        ex_hit_b      = ex_fast_gpr_v_q & is_ex_eq_b_q;
 wire        d1_hit_b      = d1_fwd_v        & is_d1_eq_b_q;
@@ -1306,14 +1304,48 @@ wire        d2_ld_hit_b   = d2_ld_fwd_v     & is_d2_ld_eq_b_q;
 wire        d2_any_hit_b  = d2_hit_b        | d2_ld_hit_b;
 wire        wb0_hit_b     = wb_fwd0_v       & is_wb0_eq_b_q;
 wire        wb1_hit_b     = wb_fwd1_v       & is_wb1_eq_b_q;
-wire [31:0] b_ex_d1_w     = ex_hit_b  ? ex_fast_val_q : d1_rd_val_lo;
 wire [31:0] b_d1b_w       = (d1b_hit_b & d1b_q.upd_we) ? d1b_q.aux32 : d1b_q.rd_val[31:0];
 wire [31:0] b_d2_w        = (d2_hit_b  & d2_q.upd_we)  ? d2_q.aux32  : d2_q.rd_val[31:0];
 wire [31:0] b_wb_w        = wb0_hit_b ? wb_q.rd_val[31:0] : wb_q.aux32;
-wire        b_hi_hit      = ex_hit_b  | d1_hit_b  | d1b_any_hit_b;
-wire [31:0] b_hi_data     = (ex_hit_b | d1_hit_b) ? b_ex_d1_w : b_d1b_w;
+wire        b_ex_d1_hit   = ex_hit_b  | d1_hit_b;
+wire        b_hi_hit      = b_ex_d1_hit | d1b_any_hit_b;
 wire [31:0] b_lo_data     = d2_any_hit_b ? b_d2_w : ((wb0_hit_b | wb1_hit_b) ? b_wb_w : is_fop_a_q[63:32]);
-wire [31:0] is_op_b       = b_hi_hit  ? b_hi_data : b_lo_data;
+
+wire [3:0] ex_hit_a_b, a_ex_d1_hit_b, a_hi_hit_b;
+wire [3:0] ex_hit_b_b, b_ex_d1_hit_b, b_hi_hit_b;
+genvar gi_ab;
+generate
+	for (gi_ab = 0; gi_ab < 4; gi_ab++) begin : g_is_ab_sel_en_lc
+`ifdef VERILATOR
+		assign ex_hit_a_b[gi_ab]    = ex_hit_a;
+		assign a_ex_d1_hit_b[gi_ab] = a_ex_d1_hit;
+		assign a_hi_hit_b[gi_ab]    = a_hi_hit;
+		assign ex_hit_b_b[gi_ab]    = ex_hit_b;
+		assign b_ex_d1_hit_b[gi_ab] = b_ex_d1_hit;
+		assign b_hi_hit_b[gi_ab]    = b_hi_hit;
+`else
+		lcell u_exa_en_lc   (.in(ex_hit_a),    .out(ex_hit_a_b[gi_ab]));
+		lcell u_exd1a_en_lc (.in(a_ex_d1_hit), .out(a_ex_d1_hit_b[gi_ab]));
+		lcell u_hia_en_lc   (.in(a_hi_hit),    .out(a_hi_hit_b[gi_ab]));
+		lcell u_exb_en_lc   (.in(ex_hit_b),    .out(ex_hit_b_b[gi_ab]));
+		lcell u_exd1b_en_lc (.in(b_ex_d1_hit), .out(b_ex_d1_hit_b[gi_ab]));
+		lcell u_hib_en_lc   (.in(b_hi_hit),    .out(b_hi_hit_b[gi_ab]));
+`endif
+	end
+endgenerate
+
+logic [31:0] a_ex_d1_w, a_hi_data, is_op_a;
+logic [31:0] b_ex_d1_w, b_hi_data, is_op_b;
+always_comb begin
+	for (int b = 0; b < 4; b++) begin
+		a_ex_d1_w[8*b +: 8] = ex_hit_a_b[b]    ? ex_fast_val_q[8*b +: 8] : d1_rd_val_lo[8*b +: 8];
+		a_hi_data[8*b +: 8] = a_ex_d1_hit_b[b] ? a_ex_d1_w[8*b +: 8]     : a_d1b_w[8*b +: 8];
+		is_op_a[8*b +: 8]   = a_hi_hit_b[b]    ? a_hi_data[8*b +: 8]     : a_lo_data[8*b +: 8];
+		b_ex_d1_w[8*b +: 8] = ex_hit_b_b[b]    ? ex_fast_val_q[8*b +: 8] : d1_rd_val_lo[8*b +: 8];
+		b_hi_data[8*b +: 8] = b_ex_d1_hit_b[b] ? b_ex_d1_w[8*b +: 8]     : b_d1b_w[8*b +: 8];
+		is_op_b[8*b +: 8]   = b_hi_hit_b[b]    ? b_hi_data[8*b +: 8]     : b_lo_data[8*b +: 8];
+	end
+end
 
 wire        ex_hit_c      = ex_fast_gpr_v_q & is_dec.rc_rd & (ex_fast_gpr_idx_q == is_dec.rc);
 wire        d1_hit_c      = d1_fwd_v        & is_dec.rc_rd & (d1_fwd_idx        == is_dec.rc);
@@ -1568,7 +1600,7 @@ wire [31:0] is_fc_spr_w      = (is_dec.br_lk | is_br_ctr_dec_q) ? is_br_spr_sum 
                                is_mflr_q                        ? is_lr_in      :
                                is_mfctr_q                       ? is_ctr_in     :
                                is_fast_log_q                    ? is_log_res    : is_exts_res;
-wire [31:0] is_fast_nonrot_w = (is_fast_add_q | is_fast_ea_q) ? is_add_or_ea : is_fc_spr_w;
+(* keep *) wire [31:0] is_fast_nonrot_w = (is_fast_add_q | is_fast_ea_q) ? is_add_or_ea : is_fc_spr_w;
 wire [31:0] is_fast_val_w    = is_fast_rot_q
                                ? ((is_sh5[4] ? {is_rl_s2[15:0], is_rl_s2[31:16]} : is_rl_s2) & is_fop_c_q[63:32])
                                : is_fast_nonrot_w;
