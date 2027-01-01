@@ -54,11 +54,7 @@ set_global_assignment -name PLACEMENT_EFFORT_MULTIPLIER 4.0
 set_global_assignment -name ROUTER_TIMING_OPTIMIZATION_LEVEL MAXIMUM
 set_global_assignment -name SEED 8
 
-# Per-hierarchy speed isolation for 148.5 MHz pll_hdmi (ascal/osd) and 109.09 MHz l2cache / alu_rot
-set_global_assignment -name OPTIMIZATION_TECHNIQUE SPEED -entity ascal
-set_global_assignment -name OPTIMIZATION_TECHNIQUE SPEED -entity osd
-set_global_assignment -name OPTIMIZATION_TECHNIQUE SPEED -entity IBMRS6K7248_l2cache
-set_global_assignment -name OPTIMIZATION_TECHNIQUE SPEED -entity ppc604_alu_rot
+# Per-hierarchy speed isolation for 148.5 MHz pll_hdmi (ascal/osd) and 109.09 MHz ppc604_core
 set_instance_assignment -name AUTO_RESOURCE_SHARING OFF -to "ascal:ascal"
 set_instance_assignment -name MUX_RESTRUCTURE OFF -to "ascal:ascal"
 set_instance_assignment -name QII_AUTO_PACKED_REGISTERS AUTO -to "ascal:ascal"
@@ -69,9 +65,8 @@ set_instance_assignment -name AUTO_RESOURCE_SHARING OFF -to "osd:hdmi_osd"
 set_instance_assignment -name MUX_RESTRUCTURE OFF -to "osd:hdmi_osd"
 set_instance_assignment -name PHYSICAL_SYNTHESIS_REGISTER_DUPLICATION ON -to "osd:hdmi_osd"
 set_instance_assignment -name PHYSICAL_SYNTHESIS_COMBO_LOGIC_FOR_AREA OFF -to "osd:hdmi_osd"
-set_instance_assignment -name AUTO_RESOURCE_SHARING OFF -to "emu:emu|IBMRS6K7248_system:system|IBMRS6K7248_l2cache:l2cache"
-set_instance_assignment -name MUX_RESTRUCTURE OFF -to "emu:emu|IBMRS6K7248_system:system|IBMRS6K7248_l2cache:l2cache"
 set_instance_assignment -name PHYSICAL_SYNTHESIS_COMBO_LOGIC_FOR_AREA OFF -to "emu:emu|IBMRS6K7248_system:system|ppc604_core:gen_ppc604_v2.cpu"
+set_instance_assignment -name REMOVE_REDUNDANT_LOGIC_CELLS OFF -to "emu:emu|IBMRS6K7248_system:system|ppc604_core:gen_ppc604_v2.cpu|*en_lc*"
 set_instance_assignment -name PHYSICAL_SYNTHESIS_REGISTER_RETIMING OFF -to "emu:emu|IBMRS6K7248_system:system|ppc604_core:gen_ppc604_v2.cpu|is_*_eq*_q*"
 set_instance_assignment -name PHYSICAL_SYNTHESIS_REGISTER_RETIMING OFF -to "emu:emu|IBMRS6K7248_system:system|ppc604_core:gen_ppc604_v2.cpu|is_fop_*_q*"
 
