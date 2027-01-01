@@ -431,12 +431,13 @@ logic        d1_from_ex_q;
 logic        d1_pre_cq_q, d1b_pre_cq_q, d2_pre_cq_q, wb_pre_cq_q;
 (* dont_merge *) logic flush_cq_q;
 wire         any_pre_cq = d1_pre_cq_q | d1b_pre_cq_q | d2_pre_cq_q | wb_pre_cq_q;
-// Registered Fast-IS -> EX 0-bubble forwarding FFs (32b fast value shares ex_fop_c_q[31:0] -> saves 32 FFs!)
+// Registered Fast-IS -> EX 0-bubble forwarding FFs & dedicated EX EA FF (co-located to break 3-way physical tension!)
 logic        ex_fast_gpr_v_q, ex_fast_cr_v_q, ex_fast_ca_v_q, ex_fast_ov_v_q, ex_fast_lr_v_q, ex_fast_ctr_v_q;
 logic [5:0]  ex_fast_gpr_idx_q;
 logic [3:0]  ex_fast_cr_val_q;
 logic        ex_fast_ca_val_q, ex_fast_ov_val_q;
-wire  [31:0] ex_fast_val_q = ex_fop_c_q[31:0];
+(* dont_merge *) logic [31:0] ex_fast_val_q;
+(* dont_merge *) logic [31:0] ex_ea_q;
 localparam int PIPE_W = $bits(pipe_op_t);
 (* preserve *) logic        ex_alu_sh_reg_q;
 pipe_op_t    d1_q, d1b_q, d2_q, wb_q;
@@ -1556,15 +1557,14 @@ wire        is_br_ctr_dec_w = is_br_ctr_dec_q;
 wire        is_fast_ctr_v   = ~is_fast_lr_v & ~is_pre_exc & ~is_uses_ld_ab_fast & (is_br_ctr_dec_q | is_mtctr_q);
 // Single shared 32-bit adder for fast LR (pc+4) and CTR (ctr-1) updates (mutually exclusive -> saves 30-bit adder!)
 wire [31:0] is_br_spr_sum   = (is_dec.br_lk ? is_pkt.pc : is_ctr_in) + (is_dec.br_lk ? 32'd4 : 32'hFFFF_FFFF);
-// Flattened ex_fop_c_q[31:0] feeder: pure-FF controls + 2-way final D2 lfd mux!
+// Dedicated Fast-IS integer/SPR feeder for ex_fast_val_q (no FPU is_fop_c or L1D dc_d2_rdata muxing!)
 wire [31:0] is_fc_spr_w     = (is_dec.br_lk | is_br_ctr_dec_q) ? is_br_spr_sum :
                               (is_mtlr_q | is_mtctr_q)         ? is_op_a       :
                               is_mflr_q                        ? is_lr_in      :
                               is_mfctr_q                       ? is_ctr_in     :
                               is_fast_log_q                    ? is_log_res    : is_exts_res;
-wire [31:0] is_fc_base_w    = is_fast_rot_q                  ? is_rl_s3      :
-                              (is_fast_add_q | is_fast_ea_q) ? is_add_or_ea  :
-                              is_is_fpu_q                    ? is_fop_c[31:0]: is_fc_spr_w;
+wire [31:0] is_fast_val_w   = is_fast_rot_q                  ? is_rl_s3     :
+                              (is_fast_add_q | is_fast_ea_q) ? is_add_or_ea : is_fc_spr_w;
 
 // ---- Ultra-Flat Pure-FF 5-Bit Tag IS RAW + Hazard Tree (ZERO 32-bit FPR bitmaps!) ----
 wire raw_gpr_ex      = ex_v  & ex_gbusy_q & (is_ex_gb_eq_a_q | is_ex_gb_eq_b_q | is_ex_gb_eq_c_q);
@@ -1729,7 +1729,7 @@ wire [31:0] ex_op_a_w      = ex_fop_a_q[31:0];
 wire [31:0] ex_op_b_w      = ex_fop_a_q[63:32];
 wire [31:0] ex_ea_sum_w    = ex_op_a_w + ex_op_b_w;
 wire [31:0] ex_ea_add_w    = (ex_q.uctl[2:0] == 3'(CK_ZERO)) ? {ex_ea_sum_w[31:5], 5'b00000} : ex_ea_sum_w;
-wire [31:0] ex_ea_w        = ex_use_ea_add_q ? ex_ea_add_w : ex_fop_c_q[31:0];
+wire [31:0] ex_ea_w        = ex_use_ea_add_q ? ex_ea_add_w : ex_ea_q;
 wire [31:0] ex_rmask_w     = ex_fop_c_q[63:32];
 wire [31:0] ex_br_imm_w = (ex_q.insn[31:26] == 6'd18)
 	? {{6{ex_q.insn[25]}},  ex_q.insn[25:2], 2'b00}
@@ -1851,7 +1851,7 @@ assign mul_load = ex_v & ex_q.is_mul & ~ex_cap_busy &
 
 DSPPC604_mul u_mul (
 	.clk       (clk),
-	.load      (mul_load),
+	.load      (mul_st == 2'd0),
 	.is_signed (ex_is_signed_w),
 	.a         (ex_op_a_w),
 	.b         (ex_op_b_w),
@@ -2548,7 +2548,8 @@ assign wb_to_rf.fpr_wdata  = wr_q.fpr_wdata;
 wire [31:0] ex_non_alu_gpr_w = (ex_q.orig_br != 2'(BR_NONE)) ? alu_br_target :
                                ex_q.is_mul                   ? mul_res :
                                ex_q.is_div                   ? div_quotient :
-                                                               ex_ea_w;
+                               ex_q.is_mem                   ? ex_ea_w :
+                                                               ex_fast_val_q;
 
 wire [3:0] ex_non_alu_cr_w = ex_q.is_fpu  ? (fpu_cmp_out ? fpu_cr_out : fpu_fpscr_out[31:28]) :
                              ex_q.is_fsys ? (ex_is_mcrfs_w ? fsys_cr_fin : fsys_fpscr_fin[31:28]) :
@@ -3038,9 +3039,11 @@ always_ff @(posedge clk) begin
 	if (ex_en_b[14]) ex_fop_b_q[31:0]  <= (ex_d2_cap_q[2] | ex_d2_cap_q[4] | is_d2_ld_c | is_d2_fld_b) ? dc_d2_rdata[31:0] :
 	                                      is_d1a_ld_c                                                  ? dc_d1a_fast_rdata : is_base_fop_b[31:0];
 	if (ex_en_b[15]) ex_fop_b_q[63:32] <= (ex_d2_cap_q[4] | is_d2_fld_b) ? dc_d2_rdata[63:32] : is_base_fop_b[63:32];
-	if (ex_en_b[16]) ex_fop_c_q[31:0]  <= (ex_d2_cap_q[5] | is_d2_fld_c) ? dc_d2_rdata[31:0]  : is_fc_base_w;
+	if (ex_en_b[16]) ex_fop_c_q[31:0]  <= (ex_d2_cap_q[5] | is_d2_fld_c) ? dc_d2_rdata[31:0]  : is_fop_c[31:0];
 	if (ex_en_b[17]) ex_fop_c_q[63:32] <= (ex_d2_cap_q[5] | is_d2_fld_c) ? dc_d2_rdata[63:32] : is_base_fop_c_hi;
 	if (ex_en_b[18]) begin
+		ex_ea_q           <= is_add_or_ea;
+		ex_fast_val_q     <= is_fast_val_w;
 		ex_gbusy_q        <= is_ex_gmask_en;
 		ex_fast_gpr_idx_q <= is_fast_gpr_idx;
 		ex_fast_cr_val_q  <= is_fast_cr_val;
@@ -3890,11 +3893,12 @@ always_ff @(posedge clk) begin
 		if ((ex_fast_gpr_v_q | ex_fast_cr_v_q | ex_fast_ca_v_q | ex_fast_ov_v_q | ex_fast_lr_v_q | ex_fast_ctr_v_q) & ~ex_v)
 			$fatal(1, "ppc604_core: ex_fast_*_v_q asserted while ex_v=0");
 		if (ex_fast_gpr_v_q & ((ex_fast_gpr_idx_q != (ex_q.upd_we ? ex_q.upd_ra : ex_q.rd)) |
-		                       (ex_fast_val_q     != ((ex_q.is_alu & ~ex_q.is_mem) ? alu_result : ex_ea_w))))
+		                       (ex_fast_val_q     != ((ex_q.is_alu & ~ex_q.is_mem) ? alu_result :
+		                                              ex_q.is_mem                  ? ex_ea_w    : ex_non_alu_gpr_w))))
 			$fatal(1, "ppc604_core: ex_fast_gpr mismatch pc=%08x insn=%08x got idx=%0d val=%08x exp idx=%0d val=%08x",
 			       ex_q.pc, ex_q.insn, ex_fast_gpr_idx_q, ex_fast_val_q,
 			       (ex_q.upd_we ? ex_q.upd_ra : ex_q.rd),
-			       ((ex_q.is_alu & ~ex_q.is_mem) ? alu_result : ex_ea_w));
+			       ((ex_q.is_alu & ~ex_q.is_mem) ? alu_result : (ex_q.is_mem ? ex_ea_w : ex_non_alu_gpr_w)));
 		if (ex_fast_cr_v_q & (~ex_q.cr_we | ~ex_q.is_alu | (ex_fast_cr_val_q != alu_cr_out)))
 			$fatal(1, "ppc604_core: ex_fast_cr mismatch pc=%08x insn=%08x got=%h exp=%h",
 			       ex_q.pc, ex_q.insn, ex_fast_cr_val_q, alu_cr_out);
