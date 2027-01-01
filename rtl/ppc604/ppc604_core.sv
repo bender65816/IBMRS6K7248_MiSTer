@@ -213,6 +213,8 @@ module ppc604_is_gpr_byp
 	(* keep *) wire        sel_lo_0 = ex_hit | d1_hit | (~(d1b_hit | d1b_ld_hit) & (d2_hit | d2_ld_hit));
 	(* keep *) wire        sel_hi_1 = ex_hit | d1_hit | d1b_hit | d1b_ld_hit;
 	(* keep *) wire        sel_hi_0 = ex_hit | d1_hit | (~(d1b_hit | d1b_ld_hit) & (d2_hit | d2_ld_hit));
+	(* keep *) wire        d1b_use_aux = d1b_hit & d1b_upd_we;
+	(* keep *) wire        d2_use_aux  = d2_hit  & d2_upd_we;
 	(* keep *) wire [31:0] v_top;
 	(* keep *) wire [31:0] v_d1b;
 	(* keep *) wire [31:0] v_d2;
@@ -225,8 +227,8 @@ module ppc604_is_gpr_byp
 			wire s1 = (gi >= 16) ? sel_hi_1 : sel_lo_1;
 			wire s0 = (gi >= 16) ? sel_hi_0 : sel_lo_0;
 			assign v_top[gi] = ex_hit ? ex_val[gi] : (d1_use_alu ? d1_alu[gi] : d1_rd[gi]);
-			assign v_d1b[gi] = (d1b_hit & d1b_upd_we) ? d1b_aux[gi] : d1b_rd[gi];
-			assign v_d2[gi]  = (d2_hit  & d2_upd_we)  ? d2_aux[gi]  : d2_rd[gi];
+			assign v_d1b[gi] = d1b_use_aux ? d1b_aux[gi] : d1b_rd[gi];
+			assign v_d2[gi]  = d2_use_aux  ? d2_aux[gi]  : d2_rd[gi];
 			assign v_wb[gi]  = (wb0_hit | wb1_hit)    ? (wb0_hit ? wb_rd[gi] : wb_aux[gi]) : rf_val[gi];
 			assign out_w[gi] = s1 ? (s0 ? v_top[gi] : v_d1b[gi])
 			                      : (s0 ? v_d2[gi]  : v_wb[gi]);
@@ -667,6 +669,8 @@ logic        is_ex_eq_a_q, is_d1_eq_a_q, is_d1_ld_eq_a_q, is_d1b_eq_a_q, is_d1b_
 logic        is_ex_eq_b_q, is_d1_eq_b_q, is_d1_ld_eq_b_q, is_d1b_eq_b_q, is_d1b_ld_eq_b_q, is_d2_eq_b_q, is_d2_ld_eq_b_q, is_wb0_eq_b_q, is_wb1_eq_b_q;
 logic        is_ex_eq_c_q, is_d1_eq_c_q, is_d1_ld_eq_c_q, is_d1b_eq_c_q, is_d1b_ld_eq_c_q, is_d2_eq_c_q, is_d2_ld_eq_c_q, is_wb0_eq_c_q, is_wb1_eq_c_q;
 logic        is_d1b_fld_eq_any_q, is_wb_eq_fa_q, is_wb_eq_fb_q, is_wb_eq_fc_q;
+logic [2:0]  is_cq_fb_eq_q;
+logic        is_cq_pop_eq_q;
 logic        is_rd_cr_q, is_rd_ca_q, is_rd_so_q, is_rd_lr_q, is_rd_ctr_q, is_rd_fpscr_q;
 logic        is_serial_raw_q, is_needs_sb_raw_q, is_tlbsync_raw_q;
 logic        is_cq_cr_dep_q, is_cq_drain_dep_q;
@@ -951,7 +955,7 @@ logic        fpu_cq_pop_valid, fpu_cq_pop_frd_we, fpu_cq_pop_fpscr_wr, fpu_cq_po
 logic [31:0] fpu_cq_pop_pc, fpu_cq_pop_insn, fpu_cq_pop_fpscr_out, fpu_cq_fpr_busy, fpu_cq_fpr_raw_busy;
 logic [1:0]  fpu_cq_alloc_ptr;
 logic [2:0]  fpu_cq_slot_v, fpu_cq_slot_raw_v;
-logic [4:0]  fpu_cq_frd0, fpu_cq_frd1, fpu_cq_frd2;
+logic [4:0]  fpu_cq_frd0, fpu_cq_frd1, fpu_cq_frd2, fpu_cq_head_frd;
 logic        fpu_cq_pipe_byp_valid;
 logic [4:0]  fpu_cq_pop_frd, fpu_cq_pipe_byp_frd;
 logic [2:0]  fpu_cq_pop_cr_fld;
@@ -1476,7 +1480,12 @@ wire        d2_hit_c      = d2_fwd_is_q     & is_d2_eq_c_q;
 wire        d2_ld_hit_c   = d2_ld_fwd_is_q  & is_d2_ld_eq_c_q;
 wire        wb0_hit_c     = wb_fwd0_is_q    & is_wb0_eq_c_q;
 wire        wb1_hit_c     = wb_fwd1_is_q    & is_wb1_eq_c_q;
-wire [31:0] is_op_c;
+wire [31:0] c_ex_d1_w     = ex_hit_c ? ex_fast_val_q : d1_rd_val_lo;
+wire [31:0] c_d1b_w       = (d1b_hit_c & d1b_q.upd_we) ? d1b_q.aux32 : d1b_q.rd_val[31:0];
+wire [31:0] c_d2_w        = (d2_hit_c  & d2_q.upd_we)  ? d2_q.aux32  : d2_q.rd_val[31:0];
+wire [31:0] c_wb_w        = wb0_hit_c ? wb_q.rd_val[31:0] : wb_q.aux32;
+wire [31:0] c_lo_data     = (d2_hit_c | d2_ld_hit_c) ? c_d2_w : ((wb0_hit_c | wb1_hit_c) ? c_wb_w : is_fop_b_q[31:0]);
+wire [31:0] is_op_c       = (ex_hit_c | d1_hit_c) ? c_ex_d1_w : (d1b_any_hit_c ? c_d1b_w : c_lo_data);
 
 ppc604_is_gpr_byp u_gpr_byp_a (
 	.ex_hit     (ex_hit_a),
@@ -1526,31 +1535,6 @@ ppc604_is_gpr_byp u_gpr_byp_b (
 	.wb_aux     (wb_q.aux32),
 	.rf_val     (is_fop_a_q[63:32]),
 	.out        (is_op_b)
-);
-
-ppc604_is_gpr_byp u_gpr_byp_c (
-	.ex_hit     (ex_hit_c),
-	.d1_hit     (d1_hit_c),
-	.d1b_hit    (d1b_hit_c),
-	.d1b_ld_hit (d1b_ld_hit_c),
-	.d2_hit     (d2_hit_c),
-	.d2_ld_hit  (d2_ld_hit_c),
-	.wb0_hit    (wb0_hit_c),
-	.wb1_hit    (wb1_hit_c),
-	.d1_use_alu (d1_use_alu_res_q),
-	.d1b_upd_we (d1b_q.upd_we),
-	.d2_upd_we  (d2_q.upd_we),
-	.ex_val     (ex_fast_val_q),
-	.d1_alu     (d1_alu_res_q),
-	.d1_rd      (d1_q.rd_val[31:0]),
-	.d1b_aux    (d1b_q.aux32),
-	.d1b_rd     (d1b_q.rd_val[31:0]),
-	.d2_aux     (d2_q.aux32),
-	.d2_rd      (d2_q.rd_val[31:0]),
-	.wb_rd      (wb_q.rd_val[31:0]),
-	.wb_aux     (wb_q.aux32),
-	.rf_val     (is_fop_b_q[31:0]),
-	.out        (is_op_c)
 );
 
 // ---- Pure-FF IS FPR Bypass (WB + 0-lag CQ pipe/pop + WR -> IS; 2 LUT5s/bit!) ----
@@ -1817,10 +1801,10 @@ wire raw_fpr_d2      = d2_fp_wr_v & (d2_eq_frd | (~d2_fld_v_q & (d2_eq_fra | d2_
 wire wb_fp_wait_v    = wb_v  & wb_q.rd_we  & wb_q.rd_is_fp  & (wb_hold_q | wb_is_mffs_w);
 wire raw_fpr_wb      = wb_fp_wait_v & (is_wb_eq_fa_q | is_wb_eq_fb_q | is_wb_eq_fc_q | wb_eq_frd);
 wire [2:0] cq_s_busy = any_pre_cq ? fpu_cq_slot_v : cq_slot_raw_q;
-wire raw_fpr_cq      = (cq_s_busy[0] & fpr_match_any(is_dec, fpu_cq_frd0)) |
-                       (cq_s_busy[1] & fpr_match_any(is_dec, fpu_cq_frd1)) |
-                       (cq_s_busy[2] & fpr_match_any(is_dec, fpu_cq_frd2)) |
-                       (any_pre_cq & fpu_cq_pop_valid & fpu_cq_pop_frd_we & (cq_eq_fra | cq_eq_frb | cq_eq_frc | cq_eq_frd));
+wire raw_fpr_cq      = (cq_s_busy[0] & is_cq_fb_eq_q[0]) |
+                       (cq_s_busy[1] & is_cq_fb_eq_q[1]) |
+                       (cq_s_busy[2] & is_cq_fb_eq_q[2]) |
+                       (any_pre_cq & fpu_cq_pop_valid & fpu_cq_pop_frd_we & is_cq_pop_eq_q);
 
 // D1A -> EX CR forwarding for non-FPU/FSYS EX CR writers (0-bubble lwz -> cmpwi -> bc!)
 wire is_cr_from_d1_w = ~is_pre_exc & is_rd_cr_q & ex_v & ~ex_q.is_fpu & ~ex_q.is_fsys &
@@ -2284,6 +2268,7 @@ ppc604_fpu_wrap u_fpu_wrap (
 	.cq_slot_frd0_o   (fpu_cq_frd0),
 	.cq_slot_frd1_o   (fpu_cq_frd1),
 	.cq_slot_frd2_o   (fpu_cq_frd2),
+	.cq_head_frd_o    (fpu_cq_head_frd),
 	.cq_pipe_byp_valid(fpu_cq_pipe_byp_valid),
 	.cq_pipe_byp_frd  (fpu_cq_pipe_byp_frd),
 	.cq_count         (fpu_cq_count),
@@ -3313,6 +3298,20 @@ wire rf_ex_fb_new        = fpr_match_any(rf_src_dec_w, is_dec.frd);
 wire rf_ex_fb_old        = fpr_match_any(rf_src_dec_w, ex_q.rd[4:0]);
 wire is_ex_fb_new        = fpr_match_any(is_dec,       is_dec.frd);
 wire is_ex_fb_old        = fpr_match_any(is_dec,       ex_q.rd[4:0]);
+wire cq0_from_ex         = ~fpu_cq_slot_v[0] & (fpu_cq_alloc_ptr == 2'd0);
+wire cq1_from_ex         = ~fpu_cq_slot_v[1] & (fpu_cq_alloc_ptr == 2'd1);
+wire cq2_from_ex         = ~fpu_cq_slot_v[2] & (fpu_cq_alloc_ptr == 2'd2);
+wire rf_cq0_fb_w         = cq0_from_ex ? rf_ex_fb_old : fpr_match_any(rf_src_dec_w, fpu_cq_frd0);
+wire rf_cq1_fb_w         = cq1_from_ex ? rf_ex_fb_old : fpr_match_any(rf_src_dec_w, fpu_cq_frd1);
+wire rf_cq2_fb_w         = cq2_from_ex ? rf_ex_fb_old : fpr_match_any(rf_src_dec_w, fpu_cq_frd2);
+wire is_cq0_fb_w         = cq0_from_ex ? is_ex_fb_old : fpr_match_any(is_dec,       fpu_cq_frd0);
+wire is_cq1_fb_w         = cq1_from_ex ? is_ex_fb_old : fpr_match_any(is_dec,       fpu_cq_frd1);
+wire is_cq2_fb_w         = cq2_from_ex ? is_ex_fb_old : fpr_match_any(is_dec,       fpu_cq_frd2);
+wire cq_pop_from_head    = ~fpu_cq_pop_valid | fpu_cq_pop_ready;
+wire rf_cq_pop_eq_w      = cq_pop_from_head ? fpr_match_any(rf_src_dec_w, fpu_cq_head_frd)
+                                            : fpr_match_any(rf_src_dec_w, fpu_cq_pop_frd);
+wire is_cq_pop_eq_w      = cq_pop_from_head ? fpr_match_any(is_dec,       fpu_cq_head_frd)
+                                            : fpr_match_any(is_dec,       fpu_cq_pop_frd);
 wire rf_d1_fb_old        = fpr_match_any(rf_src_dec_w, d1_q.rd[4:0]);
 wire is_d1_fb_old        = fpr_match_any(is_dec,       d1_q.rd[4:0]);
 wire rf_d1b_fld_old      = fpr_match_any(rf_src_dec_w, d1b_q.rd[4:0]);
@@ -3726,6 +3725,10 @@ always_ff @(posedge clk) begin
 	is_d2_ld_eq_c_q     <= is_mux_en_g[15] ? rf_d2_ld_eq_c_w     : is_d2_ld_eq_c_w;
 	is_wb0_eq_c_q       <= is_mux_en_g[15] ? rf_wb0_eq_c_w       : is_wb0_eq_c_w;
 	is_wb1_eq_c_q       <= is_mux_en_g[15] ? rf_wb1_eq_c_w       : is_wb1_eq_c_w;
+	is_cq_fb_eq_q[0]    <= is_mux_en_g[15] ? rf_cq0_fb_w         : is_cq0_fb_w;
+	is_cq_fb_eq_q[1]    <= is_mux_en_g[15] ? rf_cq1_fb_w         : is_cq1_fb_w;
+	is_cq_fb_eq_q[2]    <= is_mux_en_g[15] ? rf_cq2_fb_w         : is_cq2_fb_w;
+	is_cq_pop_eq_q      <= is_mux_en_g[15] ? rf_cq_pop_eq_w      : is_cq_pop_eq_w;
 end
 
 // Pre-registered WB -> IS GPR forwarding valid FFs + standalone pure-ENA=1 rf_held_*_q skid FFs
@@ -4545,6 +4548,12 @@ always_ff @(posedge clk) begin
 		if (is_v & (wb_fpr_live_v | wb_fp_wait_v) &
 		    ((is_wb_eq_fa_q != wb_eq_fra) | (is_wb_eq_fb_q != wb_eq_frb) | (is_wb_eq_fc_q != wb_eq_frc)))
 			$fatal(1, "ppc604_core: pre-registered IS WB FPR hit mismatch pc=%08x insn=%08x", is_pkt.pc, is_pkt.insn);
+		if (is_v &
+		    (raw_fpr_cq != ((cq_s_busy[0] & fpr_match_any(is_dec, fpu_cq_frd0)) |
+		                    (cq_s_busy[1] & fpr_match_any(is_dec, fpu_cq_frd1)) |
+		                    (cq_s_busy[2] & fpr_match_any(is_dec, fpu_cq_frd2)) |
+		                    (any_pre_cq & fpu_cq_pop_valid & fpu_cq_pop_frd_we & (cq_eq_fra | cq_eq_frb | cq_eq_frc | cq_eq_frd)))))
+			$fatal(1, "ppc604_core: pre-registered raw_fpr_cq mismatch pc=%08x insn=%08x", is_pkt.pc, is_pkt.insn);
 		begin : sim_csel_byp_chk_blk
 			automatic logic [31:0] sim_add_a;
 			automatic logic [32:0] sim_add_sum;

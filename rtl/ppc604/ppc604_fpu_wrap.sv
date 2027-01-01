@@ -2019,6 +2019,7 @@ module ppc604_fpu_wrap
 	output logic [4:0]  cq_slot_frd0_o,
 	output logic [4:0]  cq_slot_frd1_o,
 	output logic [4:0]  cq_slot_frd2_o,
+	output logic [4:0]  cq_head_frd_o,
 	output logic        cq_pipe_byp_valid,
 	output logic [4:0]  cq_pipe_byp_frd,
 	output logic [3:0]  cq_count,
@@ -2297,6 +2298,7 @@ assign cq_slot_raw_v_o = {
 assign cq_slot_frd0_o  = cq_m0.frd;
 assign cq_slot_frd1_o  = cq_m1.frd;
 assign cq_slot_frd2_o  = cq_m2.frd;
+assign cq_head_frd_o   = cq_hm.frd;
 
 always_comb begin
 	cq_fpr_busy     = 32'd0;

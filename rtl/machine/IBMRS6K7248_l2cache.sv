@@ -266,8 +266,8 @@ logic                 plru_we_q;
 logic [2:0]           plru_wd_q;
 logic [2:0]           plru_q;
 
-logic [DADDRW-1:0]    data_raddr_q;
-logic [DADDRW-1:0]    data_waddr_q;
+(* dont_merge, maxfan = 16 *) logic [DADDRW-1:0] data_raddr_q;
+(* dont_merge, maxfan = 16 *) logic [DADDRW-1:0] data_waddr_q;
 logic [WAYS-1:0]      data_way_we_q;
 logic [15:0]          data_bwe_q;
 logic [127:0]         data_wd_q;
