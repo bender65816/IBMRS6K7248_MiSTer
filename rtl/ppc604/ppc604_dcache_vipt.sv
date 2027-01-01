@@ -425,7 +425,7 @@ module ppc604_dcache_vipt #(
 
 	// Resolved D2 buffers for multi-cycle operations (refill / uncached / pass-2)
 	(* maxfan = 16 *) logic d2_resolved_q;
-	(* dont_merge *) logic [7:0] d2_resolved_b_q;
+	(* dont_merge, maxfan = 4 *) logic [7:0] d2_resolved_b_q;
 	logic [63:0]           d2_resolved_dw_q;
 	logic [63:0]           d2_pass0_dw_q;    // Pass-0 pre-rotated load bytes
 
