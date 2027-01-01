@@ -684,10 +684,19 @@ wire [52:0] p_csa_s    = p_csa_a[52:0] ^ pp_lh ^ pp_hl;
 wire [52:0] p_csa_cy   = (p_csa_a[52:0] & pp_lh) | (p_csa_a[52:0] & pp_hl) | (pp_lh & pp_hl);
 wire [78:0] p_opx      = {p_csa_a[78:53], p_csa_s};
 wire [78:0] p_opy      = {25'd0, p_csa_cy, 1'b0};
-wire [40:0] p_lo41     = {1'b0, p_opx[39:0]} + {1'b0, p_opy[39:0]};
-wire [38:0] p_hi39_c0  = p_opx[78:40] + p_opy[78:40];
-wire [39:0] p_hi39_c1r = {p_opx[78:40], 1'b1} + {p_opy[78:40], 1'b1};
-wire [78:0] p_hi_sum_w = {p_lo41[40] ? p_hi39_c1r[39:1] : p_hi39_c0, p_lo41[39:0]};
+wire [20:0] p_s0       = {1'b0, p_opx[19:0]} + {1'b0, p_opy[19:0]};
+wire [20:0] p_s1_0     = {1'b0, p_opx[39:20]} + {1'b0, p_opy[39:20]};
+wire [21:0] p_s1_1     = {1'b0, p_opx[39:20], 1'b1} + {1'b0, p_opy[39:20], 1'b1};
+wire [20:0] p_s2_0     = {1'b0, p_opx[59:40]} + {1'b0, p_opy[59:40]};
+wire [21:0] p_s2_1     = {1'b0, p_opx[59:40], 1'b1} + {1'b0, p_opy[59:40], 1'b1};
+wire [18:0] p_s3_0     = p_opx[78:60] + p_opy[78:60];
+wire [19:0] p_s3_1     = {p_opx[78:60], 1'b1} + {p_opy[78:60], 1'b1};
+wire        p_cy1      = p_s0[20] ? p_s1_1[21] : p_s1_0[20];
+wire        p_cy2      = p_cy1    ? p_s2_1[21] : p_s2_0[20];
+wire [78:0] p_hi_sum_w = {p_cy2    ? p_s3_1[19:1] : p_s3_0,
+                          p_cy1    ? p_s2_1[20:1] : p_s2_0[19:0],
+                          p_s0[20] ? p_s1_1[20:1] : p_s1_0[19:0],
+                          p_s0[19:0]};
 wire [78:0] p_hi79_s2  = p_zero_f      ? 79'd0 :
                          f_is_s1_add_q ? {1'b0, mx, 25'd0} : p_hi_sum_w;
 
@@ -730,11 +739,27 @@ logic [54:0] d_three;
 logic [4:0]  d_cnt;
 logic        d_init_lt_q;
 
-wire [53:0] d_sub0_w   = {1'b0, mx} - {1'b0, mz};
+function automatic logic [55:0] sub56_cs28(input logic [55:0] x, input logic [55:0] y);
+	logic [55:0] ny;
+	logic [29:0] lo_c1;
+	logic [27:0] hi_c0;
+	logic [28:0] hi_c1;
+	begin
+		ny    = ~y;
+		lo_c1 = {1'b0, x[27:0], 1'b1} + {1'b0, ny[27:0], 1'b1};
+		hi_c0 = x[55:28] + ny[55:28];
+		hi_c1 = {x[55:28], 1'b1} + {ny[55:28], 1'b1};
+		sub56_cs28 = {lo_c1[29] ? hi_c1[28:1] : hi_c0, lo_c1[28:1]};
+	end
+endfunction
+
+wire [55:0] d_sub0_56  = sub56_cs28({3'd0, mx}, {3'd0, mz});
+wire [53:0] d_sub0_w   = d_sub0_56[53:0];
 wire [55:0] d_r4       = {1'b0, d_rem, 2'b00};
-wire [55:0] d_t1       = d_r4 - {3'd0, mz};
-wire [55:0] d_t2       = {({1'b0, d_rem, 1'b0} - {2'd0, mz}), 1'b0};
-wire [55:0] d_t3       = d_r4 - {1'b0, d_three};
+wire [55:0] d_t1       = sub56_cs28(d_r4, {3'd0, mz});
+wire [55:0] d_t2_56    = sub56_cs28({2'd0, d_rem, 1'b0}, {3'd0, mz});
+wire [55:0] d_t2       = {d_t2_56[54:0], 1'b0};
+wire [55:0] d_t3       = sub56_cs28(d_r4, {1'b0, d_three});
 wire [1:0]  d_digit    = {~d_t2[55], ~d_t2[55] ? ~d_t3[55] : ~d_t1[55]};
 wire [52:0] d_hi_w     = d_t3[55] ? d_t2[52:0] : d_t3[52:0];
 wire [52:0] d_lo_w     = d_t1[55] ? d_r4[52:0] : d_t1[52:0];
@@ -781,36 +806,65 @@ logic                       r_sticky;
 (* maxfan = 24 *) logic [5:0] lz_sh_q;
 logic                       rzero_q;
 
-// ---- B_ADD1 -> B_ADD2: <= 42-bit carry-select / zero-detect hardware carry chains (<= 2.5 LABs/chain) ----
+// ---- B_ADD1 -> B_ADD2: <= 21-bit carry-select / parallel-increment hardware carry chains ----
 wire         eff_sub    = eff_sub_q;
 wire [82:0]  add_p83    = {4'd0, p_hi79_q};
-wire [43:0]  a1_lo_raw  = {1'b0, add_p83[41:0], 1'b1} + {1'b0, zal_rhs_hi_q[41:0], a1_c0_q};
-wire [41:0]  a1_lo42    = a1_lo_raw[42:1];
-wire         a1_c42     = a1_lo_raw[43];
-wire [41:0]  a1_mid_c0  = {1'b0, add_p83[82:42]} + {1'b0, zal_rhs_hi_q[82:42]};
-wire [42:0]  a1_mid_c1r = {1'b0, add_p83[82:42], 1'b1} + {1'b0, zal_rhs_hi_q[82:42], 1'b1};
-wire [41:0]  a1_mid42   = a1_c42 ? a1_mid_c1r[42:1] : a1_mid_c0;
-wire         a1_c110    = a1_mid42[41];
+wire [22:0]  a1_s0_raw  = {1'b0, add_p83[20:0], 1'b1} + {1'b0, zal_rhs_hi_q[20:0], a1_c0_q};
+wire [20:0]  a1_s0      = a1_s0_raw[21:1];
+wire         a1_c21     = a1_s0_raw[22];
+
+wire [21:0]  a1_s1_c0   = {1'b0, add_p83[41:21]} + {1'b0, zal_rhs_hi_q[41:21]};
+wire [22:0]  a1_s1_c1   = {1'b0, add_p83[41:21], 1'b1} + {1'b0, zal_rhs_hi_q[41:21], 1'b1};
+wire [20:0]  a1_s1      = a1_c21 ? a1_s1_c1[21:1] : a1_s1_c0[20:0];
+wire         a1_c42     = a1_c21 ? a1_s1_c1[22]   : a1_s1_c0[21];
+
+wire [21:0]  a1_s2_c0   = {1'b0, add_p83[62:42]} + {1'b0, zal_rhs_hi_q[62:42]};
+wire [22:0]  a1_s2_c1   = {1'b0, add_p83[62:42], 1'b1} + {1'b0, zal_rhs_hi_q[62:42], 1'b1};
+wire [20:0]  a1_s2      = a1_c42 ? a1_s2_c1[21:1] : a1_s2_c0[20:0];
+wire         a1_c63     = a1_c42 ? a1_s2_c1[22]   : a1_s2_c0[21];
+
+wire [20:0]  a1_s3_c0   = {1'b0, add_p83[82:63]} + {1'b0, zal_rhs_hi_q[82:63]};
+wire [21:0]  a1_s3_c1   = {1'b0, add_p83[82:63], 1'b1} + {1'b0, zal_rhs_hi_q[82:63], 1'b1};
+wire [19:0]  a1_s3      = a1_c63 ? a1_s3_c1[20:1] : a1_s3_c0[19:0];
+wire         a1_c110    = a1_c63 ? a1_s3_c1[21]   : a1_s3_c0[20];
+wire [41:0]  a1_lo42    = {a1_s1, a1_s0};
+wire [40:0]  a1_mid41   = {a1_s3, a1_s2};
 wire         a1_top_c26 = &zal_rhs_hi_q[108:83];
 wire [25:0]  a1_top_lo  = zal_rhs_hi_q[108:83]  + 26'd1;
 wire [25:0]  a1_top_hi  = zal_rhs_hi_q[134:109] + 26'd1;
 wire [51:0]  a1_hi_p1   = {a1_top_c26 ? a1_top_hi : zal_rhs_hi_q[134:109], a1_top_lo};
 wire [161:0] raw162_w   = {
 	a1_c110 ? a1_hi_p1 : zal_rhs_hi_q[134:83],
-	a1_mid42[40:0],
+	a1_mid41,
 	a1_lo42,
 	a1_b0_q
 };
 wire add_need_comp_w = eff_sub & (zal_hi_nz_q | ~a1_c110);
 
-wire         c2_z0     = (r_q[40:0]   == 41'd0);
-wire         c2_z1     = (r_q[81:41]  == 41'd0);
-wire         c2_z2     = (r_q[121:82] == 40'd0);
-wire [40:0]  c2_s0     = ~r_q[40:0]    + 41'd1;
-wire [40:0]  c2_s1     = ~r_q[81:41]   + {40'd0, c2_z0};
-wire [39:0]  c2_s2     = ~r_q[121:82]  + {39'd0, c2_z0 & c2_z1};
-wire [39:0]  c2_s3     = ~r_q[161:122] + {39'd0, c2_z0 & c2_z1 & c2_z2};
-wire [161:0] comp162_w = {c2_s3, c2_s2, c2_s1, c2_s0};
+wire [7:0]   c2_z = {
+	(r_q[161:142] == 20'd0), (r_q[141:122] == 20'd0),
+	(r_q[121:102] == 20'd0), (r_q[101:82]  == 20'd0),
+	(r_q[81:62]   == 20'd0), (r_q[61:41]   == 21'd0),
+	(r_q[40:21]   == 20'd0), (r_q[20:0]    == 21'd0)
+};
+wire [20:0]  c2_p0 = ~r_q[20:0]    + 21'd1;
+wire [19:0]  c2_p1 = ~r_q[40:21]   + 20'd1;
+wire [20:0]  c2_p2 = ~r_q[61:41]   + 21'd1;
+wire [19:0]  c2_p3 = ~r_q[81:62]   + 20'd1;
+wire [19:0]  c2_p4 = ~r_q[101:82]  + 20'd1;
+wire [19:0]  c2_p5 = ~r_q[121:102] + 20'd1;
+wire [19:0]  c2_p6 = ~r_q[141:122] + 20'd1;
+wire [19:0]  c2_p7 = ~r_q[161:142] + 20'd1;
+wire [161:0] comp162_w = {
+	(&c2_z[6:0]) ? c2_p7 : ~r_q[161:142],
+	(&c2_z[5:0]) ? c2_p6 : ~r_q[141:122],
+	(&c2_z[4:0]) ? c2_p5 : ~r_q[121:102],
+	(&c2_z[3:0]) ? c2_p4 : ~r_q[101:82],
+	(&c2_z[2:0]) ? c2_p3 : ~r_q[81:62],
+	(&c2_z[1:0]) ? c2_p2 : ~r_q[61:41],
+	c2_z[0]      ? c2_p1 : ~r_q[40:21],
+	c2_p0
+};
 
 wire [7:0] add_plz      = p_hi79_q[78] ? 8'd55 : 8'd56;
 wire [7:0] add_lz_eff   = (sr < add_plz) ? sr : add_plz;
