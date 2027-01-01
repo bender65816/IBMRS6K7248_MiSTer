@@ -505,15 +505,10 @@ module ppc604_if_vipt
 	assign snoop_ack = snoop_ack_q;
 	assign icbi_ack  = icbi_ack_q;
 
-	// IF1 M10K Read Launch (0/1-LUT direct PC indexing, 0 IF2 feedback; Shannon-cofactored on fq_ready!)
+	// IF1 M10K Read Launch (0/1-LUT direct PC indexing, 0 IF2 feedback)
 	wire inval_all_pend_w = ic_inval_all | inval_pend;
-	wire if1_base_ok      = ~reset & (ic_state == IC_PIPE) & ~inv_busy &
+	wire if1_can_go       = ~reset & (ic_state == IC_PIPE) & ~fq_full & ~inv_busy &
 	                        ~inval_all_pend_w & ~fetch_pause;
-	wire fq_full_r0       = (fq_inflight >= 3'd3);
-	wire fq_full_r1       = (fq_inflight >= 3'd3) & ~fq_valid;
-	wire if1_can_go_r0    = if1_base_ok & ~fq_full_r0;
-	wire if1_can_go_r1    = if1_base_ok & ~fq_full_r1;
-	wire if1_can_go       = fq_ready ? if1_can_go_r1 : if1_can_go_r0;
 
 	wire [BTB_SET_BITS-1:0] btb_ridx = btb_index(pc_f);
 	wire [11:0]             itt_hm   = itt_spec_h & 12'(ITT_N - 1);
@@ -669,8 +664,7 @@ module ppc604_if_vipt
 	end
 	wire        if1_ubtb_hit  = if1_ubtb_en & (|if1_ubtb_m);
 	wire        if1_ubtb_tkn  = |(if1_ubtb_m & ubtb_tkn_q);
-	wire [31:0] pc_f_adv      = if1_ubtb_hit ? {if1_ubtb_tgt, 2'b00} : (pc_f + 32'd4);
-	wire [31:0] pc_f_if1      = if1_can_go ? pc_f_adv : pc_f;
+	wire [31:0] pc_f_if1      = if1_can_go ? (if1_ubtb_hit ? {if1_ubtb_tgt, 2'b00} : (pc_f + 32'd4)) : pc_f;
 
 	wire        s1_ubtb_hi_ok = s1_ubtb_hit_q & (s1_ubtb_hi_q == s1_pc_w[31:14]);
 	wire        s1_um0_ok     = s1_ubtb_hi_ok & ~btb_meta_ram0.call & ~btb_meta_ram0.ret & ~btb_meta_ram0.ctr &
@@ -879,39 +873,42 @@ module ppc604_if_vipt
 
 	wire [19:0] s1_cmp_rpn   = (ic_state == IC_SYN_WAIT) ? miss_rpn : itlb_in.rpn;
 
-	wire pc_use_if1_w    = ~reset & ~redir_valid & (ic_state == IC_PIPE) &
-	                       ~(if2_valid & (if2_fast_isi | if2_need_fixup));
-	wire s1_do_jump_ns_c = pc_use_if1_w & s1_valid & s1_need_fixup;
-	logic [31:0] pc_ovr_val;
+	wire s1_do_jump_ns_c = ~reset & ~redir_valid & (ic_state == IC_PIPE) &
+	                       ~(if2_valid & (if2_fast_isi | if2_need_fixup)) &
+	                       s1_valid & s1_need_fixup;
+	logic [31:0] pc_non_s1_ns;
+	logic [31:0] pc_non_s1_st;
 	always_comb begin
 		if (reset) begin
-			pc_ovr_val = reset_pc;
+			pc_non_s1_ns = reset_pc;
+			pc_non_s1_st = reset_pc;
 		end else if (redir_valid) begin
-			pc_ovr_val = redir_pc;
+			pc_non_s1_ns = redir_pc;
+			pc_non_s1_st = redir_pc;
 		end else if (ic_state == IC_PIPE) begin
 			if (if2_valid & if2_fast_isi) begin
-				pc_ovr_val = if2_pc4;
+				pc_non_s1_ns = if2_pc4;
+				pc_non_s1_st = if2_pc4;
 			end else if (if2_valid & if2_need_fixup) begin
-				pc_ovr_val = if2_pred_pc;
+				pc_non_s1_ns = if2_pred_pc;
+				pc_non_s1_st = if2_pred_pc;
 			end else begin
-				pc_ovr_val = pc_f;
+				pc_non_s1_ns = pc_f_if1;
+				pc_non_s1_st = pc_f;
 			end
 		end else if (itlb_wait_isi) begin
-			pc_ovr_val = if2_pc4;
+			pc_non_s1_ns = if2_pc4;
+			pc_non_s1_st = if2_pc4;
 		end else if ((ic_state == IC_ANS) & ~miss_kill) begin
-			pc_ovr_val = fill_snoop_hit ? if2_pc : if2_pred_pc;
+			pc_non_s1_ns = fill_snoop_hit ? if2_pc : if2_pred_pc;
+			pc_non_s1_st = fill_snoop_hit ? if2_pc : if2_pred_pc;
 		end else begin
-			pc_ovr_val = pc_f;
+			pc_non_s1_ns = pc_f;
+			pc_non_s1_st = pc_f;
 		end
 	end
-	wire [31:0] pc_hold_or_ovr  = pc_use_if1_w ? pc_f : pc_ovr_val;
-	wire        pc_jump_ok      = ~if2_stall & s1_do_jump_ns_c;
-	wire        pc_sel_adv_r0   = ~if2_stall & pc_use_if1_w & if1_can_go_r0;
-	wire        pc_sel_adv_r1   = ~if2_stall & pc_use_if1_w & if1_can_go_r1;
-	wire [31:0] pc_nxt_fqr0     = pc_jump_ok ? s1_tpc_c : (pc_sel_adv_r0 ? pc_f_adv : pc_hold_or_ovr);
-	wire [31:0] pc_nxt_fqr1     = pc_jump_ok ? s1_tpc_c : (pc_sel_adv_r1 ? pc_f_adv : pc_hold_or_ovr);
-	wire [31:0] pc_next_nostall = s1_do_jump_ns_c ? s1_tpc_c : (pc_use_if1_w ? pc_f_if1 : pc_ovr_val);
-	wire [31:0] pc_next_stall   = pc_hold_or_ovr;
+	wire [31:0] pc_next_nostall = s1_do_jump_ns_c ? s1_tpc_c : pc_non_s1_ns;
+	wire [31:0] pc_next_stall   = pc_non_s1_st;
 
 	always_ff @(posedge clk) begin
 		if (reset | redir_valid) begin
@@ -1286,14 +1283,8 @@ module ppc604_if_vipt
 			fq_count <= 2'd0;
 		end
 
-		// Next PC update (outer 2:1 fq_ready mux directly to pc_f.D with ENA=VCC)
-		pc_f <= fq_ready ? pc_nxt_fqr1 : pc_nxt_fqr0;
-		/* synthesis translate_off */
-		if ((fq_ready ? pc_nxt_fqr1 : pc_nxt_fqr0) != (if2_stall ? pc_next_stall : pc_next_nostall))
-			$fatal(1, "ppc604_if_vipt: pc_nxt_fqr0/1 cofactor mismatch");
-		if (if1_can_go != (~reset & (ic_state == IC_PIPE) & ~fq_full & ~inv_busy & ~inval_all_pend_w & ~fetch_pause))
-			$fatal(1, "ppc604_if_vipt: if1_can_go cofactor mismatch");
-		/* synthesis translate_on */
+		// Next PC update (outer 2:1 if2_stall mux directly to pc_f.D with ENA=VCC)
+		pc_f <= if2_stall ? pc_next_stall : pc_next_nostall;
 
 		// 2-entry fully-associative IF1 uBTB training in s2 (100% pure FF-to-FF; ZERO s1 M10K path!)
 		if (reset | btb_sweep | fold_wrap | s1_ep_inc) begin

@@ -77,9 +77,11 @@ set_instance_assignment -name PHYSICAL_SYNTHESIS_COMBO_LOGIC_FOR_AREA ON -to "em
 set_instance_assignment -name REMOVE_REDUNDANT_LOGIC_CELLS OFF -to "emu:emu|IBMRS6K7248_system:system|ppc604_core:gen_ppc604_v2.cpu|*en_lc*"
 set_instance_assignment -name REMOVE_REDUNDANT_LOGIC_CELLS OFF -to "emu:emu|IBMRS6K7248_system:system|ppc604_core:gen_ppc604_v2.cpu|ppc604_dcache_vipt:u_dcache|*cam_lc*"
 set_instance_assignment -name QII_AUTO_PACKED_REGISTERS AUTO -to "emu:emu|IBMRS6K7248_system:system|ppc604_core:gen_ppc604_v2.cpu|ex_ea_q*"
-set_instance_assignment -name QII_AUTO_PACKED_REGISTERS AUTO -to "emu:emu|IBMRS6K7248_system:system|ppc604_core:gen_ppc604_v2.cpu|ex_fast_*_q*"
-set_instance_assignment -name QII_AUTO_PACKED_REGISTERS AUTO -to "emu:emu|IBMRS6K7248_system:system|ppc604_core:gen_ppc604_v2.cpu|*redir_pc_q*"
-set_instance_assignment -name QII_AUTO_PACKED_REGISTERS AUTO -to "emu:emu|IBMRS6K7248_system:system|ppc604_core:gen_ppc604_v2.cpu|ppc604_dcache_vipt:u_dcache|d1b_*mmu_rpn*_q*"
+set_instance_assignment -name QII_AUTO_PACKED_REGISTERS AUTO -to "emu:emu|IBMRS6K7248_system:system|ppc604_core:gen_ppc604_v2.cpu|ex_fast_val_q*"
+set_instance_assignment -name QII_AUTO_PACKED_REGISTERS AUTO -to "emu:emu|IBMRS6K7248_system:system|ppc604_core:gen_ppc604_v2.cpu|ex_fast_cr_val_q*"
+set_instance_assignment -name QII_AUTO_PACKED_REGISTERS AUTO -to "emu:emu|IBMRS6K7248_system:system|ppc604_core:gen_ppc604_v2.cpu|ex_fast_*_v_q*"
+set_instance_assignment -name QII_AUTO_PACKED_REGISTERS AUTO -to "emu:emu|IBMRS6K7248_system:system|ppc604_core:gen_ppc604_v2.cpu|redir_pc_q*"
+set_instance_assignment -name QII_AUTO_PACKED_REGISTERS AUTO -to "emu:emu|IBMRS6K7248_system:system|ppc604_core:gen_ppc604_v2.cpu|ppc604_dcache_vipt:u_dcache|d1b_tag_mmu_rpn_*_q*"
 set_instance_assignment -name QII_AUTO_PACKED_REGISTERS AUTO -to "emu:emu|IBMRS6K7248_system:system|ppc604_core:gen_ppc604_v2.cpu|ex_d*_cap_q*"
 set_instance_assignment -name QII_AUTO_PACKED_REGISTERS AUTO -to "emu:emu|IBMRS6K7248_system:system|ppc604_core:gen_ppc604_v2.cpu|ex_cap_busy_q*"
 set_instance_assignment -name QII_AUTO_PACKED_REGISTERS AUTO -to "emu:emu|IBMRS6K7248_system:system|ppc604_core:gen_ppc604_v2.cpu|wb_q.rd_val*"
@@ -94,10 +96,11 @@ set_instance_assignment -name QII_AUTO_PACKED_REGISTERS AUTO -to "emu:emu|IBMRS6
 set_instance_assignment -name QII_AUTO_PACKED_REGISTERS AUTO -to "emu:emu|IBMRS6K7248_system:system|IBMRS6K7248_l2cache:l2cache|dec_bhit_q*"
 set_instance_assignment -name QII_AUTO_PACKED_REGISTERS AUTO -to "emu:emu|IBMRS6K7248_system:system|IBMRS6K7248_l2cache:l2cache|l1_snp_done*"
 set_instance_assignment -name QII_AUTO_PACKED_REGISTERS AUTO -to "emu:emu|IBMRS6K7248_system:system|IBMRS6K7248_l2cache:l2cache|c_rsrc*q*"
+set_instance_assignment -name QII_AUTO_PACKED_REGISTERS AUTO -to "emu:emu|IBMRS6K7248_system:system|IBMRS6K7248_l2cache:l2cache|data_wd_q*"
 set_instance_assignment -name ALLOW_SYNCH_CTRL_USAGE OFF -to "emu:emu|IBMRS6K7248_system:system|ppc604_core:gen_ppc604_v2.cpu|ex_ea_q*"
 set_instance_assignment -name ALLOW_SYNCH_CTRL_USAGE OFF -to "emu:emu|IBMRS6K7248_system:system|ppc604_core:gen_ppc604_v2.cpu|ex_fast_*_q*"
-set_instance_assignment -name ALLOW_SYNCH_CTRL_USAGE OFF -to "emu:emu|IBMRS6K7248_system:system|ppc604_core:gen_ppc604_v2.cpu|*redir_pc_q*"
-set_instance_assignment -name ALLOW_SYNCH_CTRL_USAGE OFF -to "emu:emu|IBMRS6K7248_system:system|ppc604_core:gen_ppc604_v2.cpu|ppc604_dcache_vipt:u_dcache|d1b_*mmu_rpn*_q*"
+set_instance_assignment -name ALLOW_SYNCH_CTRL_USAGE OFF -to "emu:emu|IBMRS6K7248_system:system|ppc604_core:gen_ppc604_v2.cpu|redir_pc_q*"
+set_instance_assignment -name ALLOW_SYNCH_CTRL_USAGE OFF -to "emu:emu|IBMRS6K7248_system:system|ppc604_core:gen_ppc604_v2.cpu|ppc604_dcache_vipt:u_dcache|d1b_tag_mmu_rpn_*_q*"
 set_instance_assignment -name ALLOW_SYNCH_CTRL_USAGE OFF -to "emu:emu|IBMRS6K7248_system:system|ppc604_core:gen_ppc604_v2.cpu|ppc604_if_vipt:u_if_vipt|ans_word_q*"
 set_instance_assignment -name ALLOW_SYNCH_CTRL_USAGE OFF -to "emu:emu|IBMRS6K7248_system:system|ppc604_core:gen_ppc604_v2.cpu|ex_fop_*_q*"
 set_instance_assignment -name ALLOW_SYNCH_CTRL_USAGE OFF -to "emu:emu|IBMRS6K7248_system:system|ppc604_core:gen_ppc604_v2.cpu|ex_d*_cap_q*"
@@ -118,12 +121,18 @@ set_instance_assignment -name ALLOW_SYNCH_CTRL_USAGE OFF -to "emu:emu|IBMRS6K724
 set_instance_assignment -name ALLOW_SYNCH_CTRL_USAGE OFF -to "emu:emu|IBMRS6K7248_system:system|ppc604_core:gen_ppc604_v2.cpu|pipe_quiet*"
 set_instance_assignment -name ALLOW_SYNCH_CTRL_USAGE OFF -to "emu:emu|IBMRS6K7248_system:system|ppc604_core:gen_ppc604_v2.cpu|ppc604_spr_pmu_wb:u_spr_pmu_wb|dar*"
 set_instance_assignment -name ALLOW_SYNCH_CTRL_USAGE OFF -to "emu:emu|IBMRS6K7248_system:system|ppc604_core:gen_ppc604_v2.cpu|ppc604_spr_pmu_wb:u_spr_pmu_wb|dsisr*"
+set_instance_assignment -name ALLOW_SYNCH_CTRL_USAGE OFF -to "emu:emu|IBMRS6K7248_system:system|ppc604_core:gen_ppc604_v2.cpu|ppc604_spr_pmu_wb:u_spr_pmu_wb|srr0*"
+set_instance_assignment -name ALLOW_SYNCH_CTRL_USAGE OFF -to "emu:emu|IBMRS6K7248_system:system|ppc604_core:gen_ppc604_v2.cpu|ppc604_spr_pmu_wb:u_spr_pmu_wb|srr1*"
 set_instance_assignment -name ALLOW_SYNCH_CTRL_USAGE OFF -to "emu:emu|IBMRS6K7248_system:system|ppc604_core:gen_ppc604_v2.cpu|hid0_dcfi_dc_q*"
 set_instance_assignment -name ALLOW_SYNCH_CTRL_USAGE OFF -to "emu:emu|IBMRS6K7248_system:system|ppc604_core:gen_ppc604_v2.cpu|snoop_req_*_q*"
 set_instance_assignment -name ALLOW_SYNCH_CTRL_USAGE OFF -to "emu:emu|IBMRS6K7248_system:system|IBMRS6K7248_l2cache:l2cache|data_*addr_m10k_q*"
 set_instance_assignment -name ALLOW_SYNCH_CTRL_USAGE OFF -to "emu:emu|IBMRS6K7248_system:system|IBMRS6K7248_l2cache:l2cache|dec_bhit_q*"
 set_instance_assignment -name ALLOW_SYNCH_CTRL_USAGE OFF -to "emu:emu|IBMRS6K7248_system:system|IBMRS6K7248_l2cache:l2cache|l1_snp_done*"
 set_instance_assignment -name ALLOW_SYNCH_CTRL_USAGE OFF -to "emu:emu|IBMRS6K7248_system:system|IBMRS6K7248_l2cache:l2cache|c_rsrc*q*"
+set_instance_assignment -name ALLOW_SYNCH_CTRL_USAGE OFF -to "emu:emu|IBMRS6K7248_system:system|IBMRS6K7248_l2cache:l2cache|data_wd_q*"
+set_global_assignment -name MUX_RESTRUCTURE OFF -entity ppc604_mem_addr_hi_mux
+set_global_assignment -name AUTO_RESOURCE_SHARING OFF -entity ppc604_mem_addr_hi_mux
+set_global_assignment -name OPTIMIZATION_TECHNIQUE SPEED -entity ppc604_mem_addr_hi_mux
 set_global_assignment -name MUX_RESTRUCTURE OFF -entity ppc604_ea_agu_unit
 set_global_assignment -name AUTO_RESOURCE_SHARING OFF -entity ppc604_ea_agu_unit
 set_global_assignment -name OPTIMIZATION_TECHNIQUE SPEED -entity ppc604_ea_agu_unit
@@ -151,13 +160,20 @@ set_global_assignment -name MUX_RESTRUCTURE OFF -entity ppc604_d2_sb_byte_mux
 set_global_assignment -name AUTO_RESOURCE_SHARING OFF -entity ppc604_d2_sb_byte_mux
 set_global_assignment -name OPTIMIZATION_TECHNIQUE SPEED -entity ppc604_d2_sb_byte_mux
 set_global_assignment -name OPTIMIZATION_TECHNIQUE BALANCED -entity IBMRS6K7248_l2cache
-set_global_assignment -name OPTIMIZATION_TECHNIQUE BALANCED -entity IBMRS6K7248_l2_bhit
+set_global_assignment -name OPTIMIZATION_TECHNIQUE SPEED -entity IBMRS6K7248_l2_bhit
+set_instance_assignment -name PHYSICAL_SYNTHESIS_COMBO_LOGIC_FOR_AREA ON -to "emu:emu|IBMRS6K7248_system:system|IBMRS6K7248_l2cache:l2cache"
+set_instance_assignment -name PHYSICAL_SYNTHESIS_COMBO_LOGIC_FOR_AREA OFF -to "emu:emu|IBMRS6K7248_system:system|IBMRS6K7248_l2cache:l2cache|IBMRS6K7248_l2_bhit:u_l2_bhit"
 set_global_assignment -name OPTIMIZATION_TECHNIQUE SPEED -entity DSPPC604_decode
 set_instance_assignment -name PHYSICAL_SYNTHESIS_COMBO_LOGIC_FOR_AREA OFF -to "emu:emu|IBMRS6K7248_system:system|ppc604_core:gen_ppc604_v2.cpu|ppc604_id_rf:u_id_rf"
 set_instance_assignment -name PHYSICAL_SYNTHESIS_REGISTER_RETIMING OFF -to "emu:emu|IBMRS6K7248_system:system|IBMRS6K7248_machine:machine"
 set_instance_assignment -name PHYSICAL_SYNTHESIS_REGISTER_RETIMING OFF -to "emu:emu|IBMRS6K7248_system:system|IBMRS6K7248_scsitgt:scsi"
 set_instance_assignment -name PHYSICAL_SYNTHESIS_REGISTER_RETIMING OFF -to "emu:emu|IBMRS6K7248_system:system|IBMRS6K7248_enetbox:enetbox"
 set_instance_assignment -name PHYSICAL_SYNTHESIS_REGISTER_RETIMING OFF -to "emu:emu|IBMRS6K7248_opl:opl"
+set_instance_assignment -name PHYSICAL_SYNTHESIS_REGISTER_RETIMING OFF -to "audio_out:audio_out"
+set_instance_assignment -name PHYSICAL_SYNTHESIS_REGISTER_RETIMING OFF -to "osd:vga_osd"
+set_instance_assignment -name PHYSICAL_SYNTHESIS_REGISTER_RETIMING OFF -to "emu:emu|pll_cfg:pll_cfg"
+set_instance_assignment -name PHYSICAL_SYNTHESIS_REGISTER_RETIMING OFF -to "pll_cfg_hdmi:pll_cfg_hdmi"
+set_instance_assignment -name PHYSICAL_SYNTHESIS_REGISTER_RETIMING OFF -to "pll_hdmi_adj:pll_hdmi_adj"
 
 # Entity-targeted area synthesis on 60 MHz bus peripherals and cold blocks; keep SPEED globally for
 # ppc604_core hot pipeline, l2cache, ddrarb, mpc105, sdram, s3video, and ascal/osd (148.5 MHz HDMI)

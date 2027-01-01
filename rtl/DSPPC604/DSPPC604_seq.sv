@@ -203,15 +203,20 @@ always_comb begin
 	uop.rc = (step != 6'd0) ? {1'b0, str_r} : dec.rc;
 end
 
-// last from seqk: ID's handshake waits for the opcode bits, the step and
-// the register fields, not for the decoder
+// last from seqk: 0-adder 6-bit equality against pre-decoded end-steps
+// (severs two serial carry-chain subtractors from step -> id_fq_ready -> pc_f!)
+wire [4:0] nb_m1         = nb - 5'd1;
+wire [5:0] stri_end_step = (nb == 5'd0) ? 6'd7 : {3'd0, nb_m1[4:2]};
+wire [7:0] xer_p3        = {1'b0, xer_count} + 8'd3;
+wire [5:0] strx_end_step = xer_p3[7:2];
+
 always_comb begin
 	case (seqk)
 	SEQ_UPDATE:          last = ldux_rb ? (step >= 6'd2) : (upd_store | upd_load | (step != 6'd0));
 	SEQ_STWCX:           last = (step != 6'd0);
-	SEQ_MULTI:           last = ((rs + step[4:0]) == 5'd31);
-	SEQ_STRI:            last = (left_b <= 8'd4);
-	SEQ_STRX:            last = (n_total == 7'd0) | ((step != 6'd0) & (left_b <= 8'd4));
+	SEQ_MULTI:           last = (step == {1'b0, ~rs});
+	SEQ_STRI:            last = (step == stri_end_step);
+	SEQ_STRX:            last = (xer_count == 7'd0) | (step == strx_end_step);
 	default:             last = 1'b1;
 	endcase
 end

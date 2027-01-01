@@ -844,6 +844,8 @@ always_ff @(posedge clk) begin
 			r_to_mem     <= s1_ram_hit || (dec_rom_q && !r_we && !r_dcbz);
 			r_tag        <= dec_rom_q ? {1'b1, 8'h00, r_addr[19 : 5 + SETS_LOG2]}
 			                          : {1'b0, s1_ram_mb, r_addr[19 : 5 + SETS_LOG2]};
+			if (!r_is_snoop && (r_dcbz || (r_we && !r_line)))
+				cdc_wdata[255:128] <= r_dcbz ? 128'd0 : {4{r_word_q}};
 			data_raddr_q <= {r_set, 1'b1};
 			for (int w = 0; w < WAYS; w++)
 				for (int h = 0; h < 2; h++)
@@ -937,8 +939,6 @@ always_ff @(posedge clk) begin
 							state     <= S_HIT_H0;
 						end
 					end else begin
-						if (r_dcbz)       cdc_wdata[255:128] <= 128'd0;
-						else if (!r_line) cdc_wdata[255:128] <= {4{r_word_q}};
 						wr_single_word <= (!r_line && !r_dcbz);
 						state          <= S_WR_H0;
 					end

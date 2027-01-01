@@ -334,6 +334,25 @@ module ppc604_ex_fop_cap_mux
 	endgenerate
 	assign out = out_w;
 endmodule
+
+module ppc604_mem_addr_hi_mux
+(
+	input  logic         mem_active,
+	input  logic         mem_owner,
+	input  logic         dc_req,
+	input  logic [31:20] dc_addr_hi,
+	input  logic [31:20] ic_addr_hi,
+	output logic [31:20] addr_hi_o
+);
+	(* keep *) wire [31:20] out_en_lc;
+	genvar gi;
+	generate
+		for (gi = 20; gi < 32; gi++) begin : g_hi
+			assign out_en_lc[gi] = (mem_active ? mem_owner : dc_req) ? dc_addr_hi[gi] : ic_addr_hi[gi];
+		end
+	endgenerate
+	assign addr_hi_o = out_en_lc;
+endmodule
 /* verilator lint_on DECLFILENAME */
 
 module ppc604_core
@@ -1241,14 +1260,15 @@ wire ic_mem_req_eff = ic_mem_req & ~ic_snp_wait &
 wire mem_grant_d = mem_active_q ?  mem_owner_q : dc_mem_req;
 wire mem_grant_i = mem_active_q ? ~mem_owner_q : (~dc_mem_req & ic_mem_req_eff);
 
-(* keep *) wire [31:20] mem_addr_hi_k;
-genvar gi_ma;
-generate
-	for (gi_ma = 20; gi_ma < 32; gi_ma++) begin : g_mem_addr_hi
-		assign mem_addr_hi_k[gi_ma] = (mem_active_q ? mem_owner_q : dc_mem_req)
-		                              ? dc_mem_addr[gi_ma] : ic_mem_addr[gi_ma];
-	end
-endgenerate
+wire [31:20] mem_addr_hi_k;
+ppc604_mem_addr_hi_mux u_mem_addr_hi_mux (
+	.mem_active (mem_active_q),
+	.mem_owner  (mem_owner_q),
+	.dc_req     (dc_mem_req),
+	.dc_addr_hi (dc_mem_addr[31:20]),
+	.ic_addr_hi (ic_mem_addr[31:20]),
+	.addr_hi_o  (mem_addr_hi_k)
+);
 
 assign mem_req    = mem_grant_d ? dc_mem_req   : (mem_grant_i ? ic_mem_req_eff : 1'b0);
 assign mem_we     = mem_grant_d & dc_mem_we;
@@ -2644,19 +2664,41 @@ wire                  d1b_slot_r0_w   = ~d1b_v | d2_slot_r0_w;
 wire                  d1b_slot_r1_w   = ~d1b_v | d2_slot_r1_w;
 wire                  is_d1a_any_raw_w = ~is_pre_exc & (is_d1a_ld_c | is_d1a_ld_b | is_d1a_ld_a);
 wire                  is_d2_any_raw_w  = |is_d2_cap_vec;
-(* keep *) wire [2:0] nxt_d1a_cap_r0  = {3{cap_keep_w & ~d1b_slot_r0_w}} &
-                                        (ex_f_clr_r0_w ? ({3{ex_f_load_r0_w}} & is_d1a_miss_vec) : ex_d1a_cap_q);
-(* keep *) wire [2:0] nxt_d1a_cap_r1  = {3{cap_keep_w & ~d1b_slot_r1_w}} &
-                                        (ex_f_clr_r1_w ? ({3{ex_f_load_r1_w}} & is_d1a_miss_vec) : ex_d1a_cap_q);
-wire [2:0]            nxt_d1a_cap     = dc_resp_cap_w ? nxt_d1a_cap_r1 : nxt_d1a_cap_r0;
+wire [2:0]            is_d1a_raw_vec   = {3{~is_pre_exc}} & {is_d1a_ld_c, is_d1a_ld_b, is_d1a_ld_a};
+wire [2:0]            nxt_d1a_cap;
+wire [2:0]            nxt_d1b_cap;
+genvar gi_cap;
+generate
+	for (gi_cap = 0; gi_cap < 3; gi_cap++) begin : g_d1_cap_cof
+		(* keep *) wire d1a_r0_h0_en_lc = cap_keep_w & ~d1b_slot_r0_w &
+		                                  (ex_f_clr_r0_w ? (ex_f_load_r0_w & is_d1a_raw_vec[gi_cap]) : ex_d1a_cap_q[gi_cap]);
+		(* keep *) wire d1a_r0_h1_en_lc = cap_keep_w & ~d1b_slot_r0_w &
+		                                  (ex_f_clr_r0_w ? (ex_f_load_r0_w & ~d1_from_ex_q & is_d1a_raw_vec[gi_cap]) : ex_d1a_cap_q[gi_cap]);
+		(* keep *) wire d1a_r1_h0_en_lc = cap_keep_w & ~d1b_slot_r1_w &
+		                                  (ex_f_clr_r1_w ? (ex_f_load_r1_w & is_d1a_raw_vec[gi_cap]) : ex_d1a_cap_q[gi_cap]);
+		(* keep *) wire d1a_r1_h1_en_lc = cap_keep_w & ~d1b_slot_r1_w &
+		                                  (ex_f_clr_r1_w ? (ex_f_load_r1_w & ~d1_from_ex_q & is_d1a_raw_vec[gi_cap]) : ex_d1a_cap_q[gi_cap]);
+		assign nxt_d1a_cap[gi_cap]      = dc_resp_cap_w
+		                                  ? (dc_d1a_fast_valid ? d1a_r1_h1_en_lc : d1a_r1_h0_en_lc)
+		                                  : (dc_d1a_fast_valid ? d1a_r0_h1_en_lc : d1a_r0_h0_en_lc);
 
-(* keep *) wire [2:0] nxt_d1b_cap_r0  = {3{cap_keep_w}} &
-                                        (ex_f_clr_r0_w ? ({3{ex_f_load_r0_w & d1b_slot_r0_w}} & is_d1a_miss_vec)
-                                                       : (d1b_slot_r0_w ? ex_d1a_cap_q : ex_d1b_cap_q));
-(* keep *) wire [2:0] nxt_d1b_cap_r1  = {3{cap_keep_w}} &
-                                        (ex_f_clr_r1_w ? ({3{ex_f_load_r1_w & d1b_slot_r1_w}} & is_d1a_miss_vec)
-                                                       : (d1b_slot_r1_w ? ex_d1a_cap_q : ex_d1b_cap_q));
-wire [2:0]            nxt_d1b_cap     = dc_resp_cap_w ? nxt_d1b_cap_r1 : nxt_d1b_cap_r0;
+		(* keep *) wire d1b_r0_h0_en_lc = cap_keep_w &
+		                                  (ex_f_clr_r0_w ? (ex_f_load_r0_w & d1b_slot_r0_w & is_d1a_raw_vec[gi_cap])
+		                                                 : (d1b_slot_r0_w ? ex_d1a_cap_q[gi_cap] : ex_d1b_cap_q[gi_cap]));
+		(* keep *) wire d1b_r0_h1_en_lc = cap_keep_w &
+		                                  (ex_f_clr_r0_w ? (ex_f_load_r0_w & d1b_slot_r0_w & ~d1_from_ex_q & is_d1a_raw_vec[gi_cap])
+		                                                 : (d1b_slot_r0_w ? ex_d1a_cap_q[gi_cap] : ex_d1b_cap_q[gi_cap]));
+		(* keep *) wire d1b_r1_h0_en_lc = cap_keep_w &
+		                                  (ex_f_clr_r1_w ? (ex_f_load_r1_w & d1b_slot_r1_w & is_d1a_raw_vec[gi_cap])
+		                                                 : (d1b_slot_r1_w ? ex_d1a_cap_q[gi_cap] : ex_d1b_cap_q[gi_cap]));
+		(* keep *) wire d1b_r1_h1_en_lc = cap_keep_w &
+		                                  (ex_f_clr_r1_w ? (ex_f_load_r1_w & d1b_slot_r1_w & ~d1_from_ex_q & is_d1a_raw_vec[gi_cap])
+		                                                 : (d1b_slot_r1_w ? ex_d1a_cap_q[gi_cap] : ex_d1b_cap_q[gi_cap]));
+		assign nxt_d1b_cap[gi_cap]      = dc_resp_cap_w
+		                                  ? (dc_d1a_fast_valid ? d1b_r1_h1_en_lc : d1b_r1_h0_en_lc)
+		                                  : (dc_d1a_fast_valid ? d1b_r0_h1_en_lc : d1b_r0_h0_en_lc);
+	end
+endgenerate
 
 (* keep *) wire [5:0] nxt_d2_cap_r0   = {6{cap_keep_w}} &
                                         (ex_f_clr_r0_w ? ({6{ex_f_load_r0_w & ~d2_slot_r0_w}} & is_d2_cap_vec)
