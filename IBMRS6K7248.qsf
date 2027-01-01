@@ -31,7 +31,7 @@ set_global_assignment -name FITTER_EFFORT "STANDARD FIT"
 set_global_assignment -name OPTIMIZATION_MODE "HIGH PERFORMANCE EFFORT"
 set_global_assignment -name ALLOW_POWER_UP_DONT_CARE OFF
 set_global_assignment -name QII_AUTO_PACKED_REGISTERS "MINIMIZE AREA"
-set_global_assignment -name ROUTER_LCELL_INSERTION_AND_LOGIC_DUPLICATION OFF
+set_global_assignment -name ROUTER_LCELL_INSERTION_AND_LOGIC_DUPLICATION AUTO
 set_global_assignment -name PHYSICAL_SYNTHESIS_COMBO_LOGIC ON
 set_global_assignment -name PHYSICAL_SYNTHESIS_REGISTER_DUPLICATION OFF
 set_global_assignment -name PHYSICAL_SYNTHESIS_REGISTER_RETIMING ON
@@ -40,7 +40,7 @@ set_global_assignment -name AUTO_RESOURCE_SHARING ON
 set_global_assignment -name MUX_RESTRUCTURE ON
 set_global_assignment -name REMOVE_REDUNDANT_LOGIC_CELLS ON
 set_global_assignment -name AUTO_DELAY_CHAINS_FOR_HIGH_FANOUT_INPUT_PINS ON
-set_global_assignment -name PHYSICAL_SYNTHESIS_COMBO_LOGIC_FOR_AREA ON
+set_global_assignment -name PHYSICAL_SYNTHESIS_COMBO_LOGIC_FOR_AREA OFF
 set_global_assignment -name ADV_NETLIST_OPT_SYNTH_WYSIWYG_REMAP ON
 set_global_assignment -name SYNTH_GATED_CLOCK_CONVERSION ON
 set_global_assignment -name PRE_MAPPING_RESYNTHESIS ON
@@ -50,14 +50,17 @@ set_global_assignment -name PERIPHERY_TO_CORE_PLACEMENT_AND_ROUTING_OPTIMIZATION
 set_global_assignment -name PHYSICAL_SYNTHESIS_ASYNCHRONOUS_SIGNAL_PIPELINING ON
 set_global_assignment -name ALM_REGISTER_PACKING_EFFORT HIGH
 set_global_assignment -name DSP_BLOCK_BALANCING "DSP BLOCKS"
-set_global_assignment -name PLACEMENT_EFFORT_MULTIPLIER 2.5
+set_global_assignment -name PLACEMENT_EFFORT_MULTIPLIER 4.0
 set_global_assignment -name ROUTER_TIMING_OPTIMIZATION_LEVEL MAXIMUM
 set_global_assignment -name SEED 8
 
-# Per-hierarchy speed isolation for 148.5 MHz pll_hdmi (ascal)
+# Per-hierarchy speed isolation for 148.5 MHz pll_hdmi (ascal/osd)
 set_instance_assignment -name AUTO_RESOURCE_SHARING OFF -to "ascal:ascal"
 set_instance_assignment -name MUX_RESTRUCTURE OFF -to "ascal:ascal"
+set_instance_assignment -name QII_AUTO_PACKED_REGISTERS AUTO -to "ascal:ascal"
 set_instance_assignment -name PHYSICAL_SYNTHESIS_REGISTER_RETIMING OFF -to "ascal:ascal"
+set_instance_assignment -name AUTO_RESOURCE_SHARING OFF -to "osd:hdmi_osd"
+set_instance_assignment -name MUX_RESTRUCTURE OFF -to "osd:hdmi_osd"
 
 # Entity-targeted area synthesis on 60 MHz bus peripherals and cold blocks; keep SPEED globally for
 # ppc604_core hot pipeline, l2cache, ddrarb, mpc105, sdram, s3video, and ascal/osd (148.5 MHz HDMI)
