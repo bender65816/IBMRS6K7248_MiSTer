@@ -41,7 +41,7 @@
 
 module ppc604_core
 #(
-	parameter int ITT_BITS = 12,
+	parameter int ITT_BITS = 8,
 	parameter int BTB_BITS = 11,
 	parameter int PERF     = 0,
 	parameter int LE_MODE  = 1

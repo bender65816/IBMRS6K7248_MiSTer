@@ -85,7 +85,7 @@ endmodule
 module ppc604_if_vipt
 #(
 	parameter int         BTB_BITS    = 11, // 2048 entries (1024 sets x 2 ways)
-	parameter int         ITT_BITS    = 12, // 4096 entries
+	parameter int         ITT_BITS    = 8,  // 256 entries
 	parameter logic [5:0] PKG_ANCHOR  = DSPPC604_pkg::REG_TEMP
 )
 (
@@ -386,10 +386,10 @@ module ppc604_if_vipt
 	logic                    btb_clash0_q, btb_clash1_q;
 	logic                    itt_clash_q;
 
-	// 4-Entry Fully-Associative Pure-FF IF1 Micro-BTB (12-bit IF1 fast tag + full 30-bit s1 verify; ZERO if2 path!)
-	localparam int UBTB_N = 4;
+	// 2-Entry Fully-Associative Pure-FF IF1 Micro-BTB (12-bit IF1 fast tag + full 30-bit s1 verify; ZERO if2 path!)
+	localparam int UBTB_N = 2;
 	logic [UBTB_N-1:0]       ubtb_v_q, ubtb_tkn_q;
-	logic [1:0]              ubtb_rr_q;
+	logic                    ubtb_rr_q;
 	logic [29:0]             ubtb_pc_q  [0:UBTB_N-1];
 	logic [29:0]             ubtb_tgt_q [0:UBTB_N-1];
 	logic                    s1_ubtb_hit_q, s1_ubtb_tkn_q;
@@ -458,11 +458,11 @@ module ppc604_if_vipt
 	btb_meta_t               btb_new_meta, btb_new_meta_q;
 	logic [29:0]             btb_wtgt_data, btb_wtgt_data_q;
 
-	// RAS (4-entry 30-bit committed + speculative dual stack)
-	(* ramstyle = "logic" *) logic [31:2] ras_committed   [0:3];
-	(* ramstyle = "logic" *) logic [31:2] ras_speculative [0:3];
-	logic [1:0]  ras_cptr, ras_sptr;
-	logic [2:0]  ras_ccount, ras_scount;
+	// RAS (2-entry 30-bit committed + speculative dual stack)
+	(* ramstyle = "logic" *) logic [31:2] ras_committed   [0:1];
+	(* ramstyle = "logic" *) logic [31:2] ras_speculative [0:1];
+	logic        ras_cptr, ras_sptr;
+	logic [1:0]  ras_ccount, ras_scount;
 	logic        ras_if2_call_q;
 	logic        ras_if2_ret_q;
 	logic [31:2] ras_if2_ret_pc_q;
@@ -519,11 +519,11 @@ module ppc604_if_vipt
 	// RAS committed & speculative top-of-stack
 	wire ras_push = br_upd.valid & br_upd.final_ok & ~br_upd.fault_kill & br_upd.br_taken & br_upd.br_lk;
 	wire ras_pop  = br_upd.valid & br_upd.final_ok & ~br_upd.fault_kill & br_upd.br_taken &
-	                (br_upd.br_kind == BR_LR) & ~br_upd.br_lk & ~br_upd.itt_hit & (ras_ccount != 3'd0);
-	wire [1:0] ras_cptr_next   = ras_push ? (ras_cptr + 2'd1) : ras_pop ? (ras_cptr - 2'd1) : ras_cptr;
-	wire [2:0] ras_ccount_next = ras_push ? ((ras_ccount == 3'd4) ? 3'd4 : (ras_ccount + 3'd1)) :
-	                             ras_pop  ? (ras_ccount - 3'd1) : ras_ccount;
-	wire [1:0]  ras_stop        = ras_sptr - 2'd1;
+	                (br_upd.br_kind == BR_LR) & ~br_upd.br_lk & ~br_upd.itt_hit & (ras_ccount != 2'd0);
+	wire       ras_cptr_next   = (ras_push | ras_pop) ? ~ras_cptr : ras_cptr;
+	wire [1:0] ras_ccount_next = ras_push ? ((ras_ccount == 2'd2) ? 2'd2 : (ras_ccount + 2'd1)) :
+	                             ras_pop  ? (ras_ccount - 2'd1) : ras_ccount;
+	wire        ras_stop        = ~ras_sptr;
 	logic       ras_sync_q;
 	logic [29:0] ras_top_q;
 	wire [31:0] ras_read_target = {ras_top_q, 2'b00};
@@ -563,7 +563,7 @@ module ppc604_if_vipt
 	wire        btb_taken   = btb_hit0 ? s2_btb_meta0.count[1] : (btb_hit1_raw & s2_btb_meta1.count[1]);
 
 	wire        itt_match    = itt_read_valid & (&s2_itt_teq);
-	wire        ras_nonempty = (ras_scount != 3'd0);
+	wire        ras_nonempty = (ras_scount != 2'd0);
 	wire        pred_ras     = btb_is_ret & ~btb_itt & ras_nonempty;
 
 	// Pre-compute per-way predicted PC in parallel with 20-bit BTB tag compare (cuts 3 LUT levels)
@@ -939,8 +939,8 @@ module ppc604_if_vipt
 			s2_ep_dirty    <= s1_ep_inc;
 
 			s2_itt_tgt     <= itt_tgt_ram;
-			s2_itt_teq[0]  <= ~itt_clash_q & s1_itt_ok & (itt_tag_ram[3:0] == s1_pc_w[17:14]);
-			s2_itt_teq[1]  <= (itt_tag_ram[7:4] == s1_pc_w[21:18]);
+			s2_itt_teq[0]  <= ~itt_clash_q & s1_itt_ok & (itt_tag_ram[3:0] == s1_pc_w[ITT_BITS+2 +: 4]);
+			s2_itt_teq[1]  <= (itt_tag_ram[7:4] == s1_pc_w[ITT_BITS+6 +: 4]);
 		end else if (s1_ep_inc) begin
 			s2_ep_dirty <= 1'b1;
 		end
@@ -1229,11 +1229,11 @@ module ppc604_if_vipt
 			pc_f <= fill_snoop_hit ? if2_pc : if2_pred_pc;
 		end
 
-		// 4-entry fully-associative IF1 uBTB training in s2 (100% pure FF-to-FF; ZERO s1 M10K path!)
+		// 2-entry fully-associative IF1 uBTB training in s2 (100% pure FF-to-FF; ZERO s1 M10K path!)
 		if (reset | btb_sweep | fold_wrap | s1_ep_inc) begin
 			ubtb_v_q   <= '0;
 			ubtb_tkn_q <= '0;
-			if (reset) ubtb_rr_q <= 2'd0;
+			if (reset) ubtb_rr_q <= 1'b0;
 		end else if ((ic_state == IC_PIPE) & ~redir_valid & ~if2_stall & if2_valid & ~if2_fast_isi) begin
 			if (if2_ubtb_elig) begin
 				if (s2_did_s1_fixup_q) begin
@@ -1249,7 +1249,7 @@ module ppc604_if_vipt
 						ubtb_tkn_q[ubtb_rr_q] <= if2_ubtb_tkn_c;
 						ubtb_pc_q[ubtb_rr_q]  <= if2_pc[31:2];
 						ubtb_tgt_q[ubtb_rr_q] <= if2_ubtb_tgt_c;
-						ubtb_rr_q             <= ubtb_rr_q + 2'd1;
+						ubtb_rr_q             <= ~ubtb_rr_q;
 					end
 				end
 			end else if (s2_was_ubtb_hit_q) begin
@@ -1536,9 +1536,9 @@ module ppc604_if_vipt
 		ras_if2_call_q   <= ~reset & ~redir_valid & (if2_fast_hit | ans_done) & btb_taken & btb_is_call;
 		ras_if2_ret_q    <= ~reset & ~redir_valid & (if2_fast_hit | ans_done) & btb_taken & pred_ras;
 		ras_if2_ret_pc_q <= if2_pc4[31:2];
-		if (ras_sync_q)          ras_top_q <= ras_committed[ras_cptr - 2'd1];
+		if (ras_sync_q)          ras_top_q <= ras_committed[~ras_cptr];
 		else if (ras_if2_call_q) ras_top_q <= ras_if2_ret_pc_q;
-		else if (ras_if2_ret_q)  ras_top_q <= ras_speculative[ras_sptr - 2'd2];
+		else if (ras_if2_ret_q)  ras_top_q <= ras_speculative[ras_sptr];
 		else                     ras_top_q <= ras_speculative[ras_stop];
 
 		if (ras_push) begin
@@ -1550,7 +1550,7 @@ module ppc604_if_vipt
 		if (redir_valid) begin
 			ras_sync_q <= 1'b1;
 		end else if (ras_sync_q) begin
-			for (int i = 0; i < 4; i++) begin
+			for (int i = 0; i < 2; i++) begin
 				ras_speculative[i] <= ras_committed[i];
 			end
 			ras_sptr   <= ras_cptr;
@@ -1558,18 +1558,18 @@ module ppc604_if_vipt
 			ras_sync_q <= 1'b0;
 		end else if (ras_if2_call_q) begin
 			ras_speculative[ras_sptr] <= ras_if2_ret_pc_q;
-			ras_sptr <= ras_sptr + 2'd1;
-			if (ras_scount != 3'd4) ras_scount <= ras_scount + 3'd1;
+			ras_sptr <= ~ras_sptr;
+			if (ras_scount != 2'd2) ras_scount <= ras_scount + 2'd1;
 		end else if (ras_if2_ret_q) begin
-			ras_sptr   <= ras_sptr - 2'd1;
-			ras_scount <= ras_scount - 3'd1;
+			ras_sptr   <= ~ras_sptr;
+			ras_scount <= ras_scount - 2'd1;
 		end
 
 		if (reset) begin
-			ras_cptr       <= 2'd0;
-			ras_sptr       <= 2'd0;
-			ras_ccount     <= 3'd0;
-			ras_scount     <= 3'd0;
+			ras_cptr       <= 1'b0;
+			ras_sptr       <= 1'b0;
+			ras_ccount     <= 2'd0;
+			ras_scount     <= 2'd0;
 			ras_sync_q     <= 1'b0;
 			ras_if2_call_q <= 1'b0;
 			ras_if2_ret_q  <= 1'b0;
