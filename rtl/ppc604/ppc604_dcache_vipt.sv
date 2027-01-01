@@ -356,7 +356,8 @@ module ppc604_dcache_vipt #(
 	logic                  d1b_mmu_hit_q;
 	logic                  d1b_mmu_miss_q;
 	logic [19:0]           d1b_mmu_rpn_q;
-	(* dont_merge, maxfan = 4 *) logic [19:0] d1b_tag_mmu_rpn_q;
+	(* dont_merge *) logic [19:0] d1b_tag_mmu_rpn_lo_q;
+	(* dont_merge *) logic [19:0] d1b_tag_mmu_rpn_hi_q;
 	logic [3:2]            d1b_mmu_wimg_q;
 	logic                  d1b_mmu_dsi_q;
 	logic                  d1b_mmu_align_q;
@@ -422,6 +423,7 @@ module ppc604_dcache_vipt #(
 
 	// Resolved D2 buffers for multi-cycle operations (refill / uncached / pass-2)
 	(* maxfan = 16 *) logic d2_resolved_q;
+	(* dont_merge *) logic [7:0] d2_resolved_b_q;
 	logic [63:0]           d2_resolved_dw_q;
 	logic [63:0]           d2_pass0_dw_q;    // Pass-0 pre-rotated load bytes
 
@@ -740,19 +742,27 @@ module ppc604_dcache_vipt #(
 	wire [WAYS-1:1] d1b_tag_hit_hi2v_1;
 	generate
 		for (gw = 0; gw < WAYS; gw++) begin : g_d1b_tag_cmp
-			wire [5:0] g3_eq = {
-				(d1b_tag_rpn_q[gw][17:15] == d1b_tag_mmu_rpn_q[17:15]),
-				(d1b_tag_rpn_q[gw][14:12] == d1b_tag_mmu_rpn_q[14:12]),
-				(d1b_tag_rpn_q[gw][11:9]  == d1b_tag_mmu_rpn_q[11:9]),
-				(d1b_tag_rpn_q[gw][8:6]   == d1b_tag_mmu_rpn_q[8:6]),
-				(d1b_tag_rpn_q[gw][5:3]   == d1b_tag_mmu_rpn_q[5:3]),
-				(d1b_tag_rpn_q[gw][2:0]   == d1b_tag_mmu_rpn_q[2:0])
+			wire [5:0] g3_eq_lo = {
+				(d1b_tag_rpn_q[gw][17:15] == d1b_tag_mmu_rpn_lo_q[17:15]),
+				(d1b_tag_rpn_q[gw][14:12] == d1b_tag_mmu_rpn_lo_q[14:12]),
+				(d1b_tag_rpn_q[gw][11:9]  == d1b_tag_mmu_rpn_lo_q[11:9]),
+				(d1b_tag_rpn_q[gw][8:6]   == d1b_tag_mmu_rpn_lo_q[8:6]),
+				(d1b_tag_rpn_q[gw][5:3]   == d1b_tag_mmu_rpn_lo_q[5:3]),
+				(d1b_tag_rpn_q[gw][2:0]   == d1b_tag_mmu_rpn_lo_q[2:0])
 			};
-			assign d1b_tag_hit_lo18_0[gw] = &g3_eq;
-			assign d1b_tag_hit_hi2v_0[gw] = d1b_tag_valid_q[gw] & (d1b_tag_rpn_q[gw][19:18] == d1b_tag_mmu_rpn_q[19:18]);
+			assign d1b_tag_hit_lo18_0[gw] = &g3_eq_lo;
+			assign d1b_tag_hit_hi2v_0[gw] = d1b_tag_valid_q[gw] & (d1b_tag_rpn_q[gw][19:18] == d1b_tag_mmu_rpn_lo_q[19:18]);
 			if (gw >= 1) begin : g_dup1
-				assign d1b_tag_hit_lo18_1[gw] = &g3_eq;
-				assign d1b_tag_hit_hi2v_1[gw] = d1b_tag_valid_q[gw] & (d1b_tag_rpn_q[gw][19:18] == d1b_tag_mmu_rpn_q[19:18]);
+				wire [5:0] g3_eq_hi = {
+					(d1b_tag_rpn_q[gw][17:15] == d1b_tag_mmu_rpn_hi_q[17:15]),
+					(d1b_tag_rpn_q[gw][14:12] == d1b_tag_mmu_rpn_hi_q[14:12]),
+					(d1b_tag_rpn_q[gw][11:9]  == d1b_tag_mmu_rpn_hi_q[11:9]),
+					(d1b_tag_rpn_q[gw][8:6]   == d1b_tag_mmu_rpn_hi_q[8:6]),
+					(d1b_tag_rpn_q[gw][5:3]   == d1b_tag_mmu_rpn_hi_q[5:3]),
+					(d1b_tag_rpn_q[gw][2:0]   == d1b_tag_mmu_rpn_hi_q[2:0])
+				};
+				assign d1b_tag_hit_lo18_1[gw] = &g3_eq_hi;
+				assign d1b_tag_hit_hi2v_1[gw] = d1b_tag_valid_q[gw] & (d1b_tag_rpn_q[gw][19:18] == d1b_tag_mmu_rpn_hi_q[19:18]);
 			end
 		end
 	endgenerate
@@ -926,7 +936,7 @@ module ppc604_dcache_vipt #(
 			d2_sb_mux_dw[8*b +: 8] = sb_data_q[d2_sb_sel_slot_q[b]][8*b +: 8];
 			d2_merged_dw[8*b +: 8] = d2_sb_any_byte_q[b]
 			                         ? d2_sb_mux_dw[8*b +: 8]
-			                         : (d2_resolved_q ? d2_resolved_dw_q[8*b +: 8] : d2_hit_way_dw_q[8*b +: 8]);
+			                         : (d2_resolved_b_q[b] ? d2_resolved_dw_q[8*b +: 8] : d2_hit_way_dw_q[8*b +: 8]);
 		end
 	end
 
@@ -1301,6 +1311,9 @@ module ppc604_dcache_vipt #(
 		state[B_COP_INV];
 	wire fsm_resolved_nxt_c =
 		~(state[B_D1_RELAUNCH] & d2_valid_q) & (d2_resolved_q | fsm_res_vic_c | fsm_res_syn_c | fsm_res_act_c);
+	wire d2_resolved_next_c = ~wb_flush & (state[B_IDLE]
+	                          ? (d2_valid_q & d2_resolved_q & ~d2_oth_res_lve_c & ~d2_st_res_lve_c)
+	                          : fsm_resolved_nxt_c);
 
 	logic [31:0]           rel_ea_comb;
 	logic                  rel_we_comb;
@@ -1467,8 +1480,8 @@ module ppc604_dcache_vipt #(
 				mem_req   = 1'b1;
 				mem_we    = 1'b0;
 				mem_line  = 1'b0;
-				mem_addr  = {d2_pa_dw, fsm_unc_lo_q};
-				mem_be    = fsm_unc_lo_q ? d2_st_dw_be[3:0] : d2_st_dw_be[7:4];
+				mem_addr  = {fsm_rpn_q, fsm_req_set_q[6:0], fsm_sb_dw_q, fsm_unc_lo_q};
+				mem_be    = fsm_unc_lo_q ? fsm_sb_be_q[3:0] : fsm_sb_be_q[7:4];
 			end
 
 			state[B_SB_UNC_REQ]: begin
@@ -1674,7 +1687,7 @@ module ppc604_dcache_vipt #(
 		    d1b_op_q.rd & ~d1b_op_q.we & d1b_mmu_valid_q & d1b_mmu_hit_q &
 		    ~d1b_mmu_dsi_q & ~d1b_mmu_align_q & ~d1b_mmu_wimg_q[2] & ~d1b_dabr_hit_q) begin
 			udtlb_vpn_q <= d1b_op_q.ea[31:12];
-			udtlb_rpn_q <= d1b_tag_mmu_rpn_q;
+			udtlb_rpn_q <= d1b_mmu_rpn_q;
 		end
 		for (int w = 0; w < WAYS; w++) begin
 			if (d1a_step_b[w])
@@ -1691,8 +1704,9 @@ module ppc604_dcache_vipt #(
 			d1b_mmu_valid_q     <= mmu_d1_valid;
 			d1b_mmu_hit_q       <= mmu_d1_hit;
 			d1b_mmu_miss_q      <= mmu_d1_miss;
-			d1b_mmu_rpn_q       <= mmu_d1_rpn;
-			d1b_tag_mmu_rpn_q   <= mmu_d1_rpn;
+			d1b_mmu_rpn_q        <= mmu_d1_rpn;
+			d1b_tag_mmu_rpn_lo_q <= mmu_d1_rpn;
+			d1b_tag_mmu_rpn_hi_q <= mmu_d1_rpn;
 			d1b_mmu_wimg_q      <= mmu_d1_wimg[3:2];
 			d1b_mmu_dsi_q       <= mmu_d1_dsi_fault;
 			d1b_mmu_align_q     <= mmu_d1_align_fault;
@@ -2067,8 +2081,8 @@ module ppc604_dcache_vipt #(
 		unique case (1'b1)
 			state[B_IDLE]: begin
 				fsm_next_state_q <= S_IDLE;
-				fsm_sb_dw_q      <= sb_head_dw_c;
-				fsm_sb_be_q      <= sb_head_be_c;
+				fsm_sb_dw_q      <= sb_head_comm_other ? sb_head_dw_c : d2_ea_munged_lo_q[4:3];
+				fsm_sb_be_q      <= sb_head_comm_other ? sb_head_be_c : d2_st_dw_be;
 				if (sb_head_comm_other) begin
 					fsm_rpn_q     <= sb_head_rpn_c;
 					fsm_req_set_q <= sb_head_set_c;
@@ -2229,6 +2243,7 @@ module ppc604_dcache_vipt #(
 			d2_exc_valid_q      <= 1'b0;
 			d2_exc_align_q      <= 1'b0;
 			d2_resolved_q       <= 1'b0;
+			d2_resolved_b_q     <= 8'h00;
 			sb_valid_q          <= 2'b00;
 			sb_comm_q           <= 2'b00;
 			sb_slot_bg_ok_q     <= 2'b00;
@@ -2270,10 +2285,9 @@ module ppc604_dcache_vipt #(
 			if (hid0_dcfi)
 				dcfi_pend_q <= 1'b1;
 
-			// Single-LUT6 final register for d2_resolved_q (3 levels total from d2_pass2_q / sb_count!)
-			d2_resolved_q <= ~wb_flush & (state[B_IDLE]
-			                 ? (d2_valid_q & d2_resolved_q & ~d2_oth_res_lve_c & ~d2_st_res_lve_c)
-			                 : fsm_resolved_nxt_c);
+			// Single-LUT6 final register for d2_resolved_q + per-byte co-located d2_resolved_b_q[7:0]
+			d2_resolved_q   <= d2_resolved_next_c;
+			d2_resolved_b_q <= {8{d2_resolved_next_c}};
 
 			// Standalone 2-LUT6 beat counter
 			if (state[B_WB_RD]) begin
@@ -3192,6 +3206,8 @@ module ppc604_dcache_vipt #(
 			$fatal(1, "d2_lwarx_retire_c mismatch");
 		if (~reset & state[B_UNC_REQ] & (fsm_unc_no_lo_q != (d2_st_dw_be[3:0] == 4'b0000)))
 			$fatal(1, "fsm_unc_no_lo_q mismatch");
+		if (~reset & state[B_UNC_REQ] & (({fsm_rpn_q, fsm_req_set_q[6:0], fsm_sb_dw_q} != d2_pa_dw) | (fsm_sb_be_q != d2_st_dw_be)))
+			$fatal(1, "B_UNC_REQ registered addr/be mismatch");
 		if (~reset & ~$onehot(state))
 			$fatal(1, "One-hot FSM invariant violated: state=%0h", state);
 		if (~reset & fsm_ptw_ack_q & ~state[B_FSM_WR])
