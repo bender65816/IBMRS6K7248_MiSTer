@@ -460,6 +460,8 @@ module ppc604_dcache_vipt #(
 	(* maxfan = 16 *) logic sb_commit_ptr;          // Next speculative entry awaiting wb_store_commit
 	(* maxfan = 32 *) logic sb_tail;                // Next free slot to allocate
 	(* maxfan = 32 *) logic [1:0] sb_count;
+	logic                         sb_space1_q;      // Pre-registered ~sb_count[1]
+	logic                         sb_space2_q;      // Pre-registered (sb_count == 2'd0)
 	(* maxfan = 32 *) logic [1:0] sb_comm_cnt_q;    // Registered committed-entry count
 	(* maxfan = 32 *) logic       sb_has_comm_q;    // Registered (sb_comm_cnt_q != 0)
 	logic                         sb_any_other_comm_q; // Registered |(sb_comm_q & (sb_unc_q | ~sb_way_valid_q))
@@ -1039,8 +1041,8 @@ module ppc604_dcache_vipt #(
 	wire d2_is_lwarx      = d2_is_lwarx_q;
 	wire d2_stwcx_cond_ok = resv_valid_q & d2_resv_match_q;
 	wire d2_do_store      = d2_is_word & d2_op_q.we & (~d2_is_stwcx | d2_stwcx_cond_ok);
-	// 1-LUT6 2-entry Store Buffer free-space check (1 slot needed on single pass, 2 slots on pass 2)
-	wire sb_has_space     = ~sb_count[1] & ~(d2_pass2_q & sb_count[0]);
+	// 1-LUT6 2-entry Store Buffer free-space check from pre-registered sb_space1_q / sb_space2_q
+	wire sb_has_space     = d2_pass2_q ? sb_space2_q : sb_space1_q;
 
 	// Irreversible non-SB operations wait until WB has no older unretired faultable instruction (registered in D1->D2!)
 	wire d2_needs_non_spec = d2_non_spec_q;
@@ -2265,6 +2267,8 @@ module ppc604_dcache_vipt #(
 			sb_commit_ptr       <= 1'b0;
 			sb_tail             <= 1'b0;
 			sb_count            <= 2'd0;
+			sb_space1_q         <= 1'b1;
+			sb_space2_q         <= 1'b1;
 			sb_comm_cnt_q       <= 2'd0;
 			sb_has_comm_q       <= 1'b0;
 			sb_any_other_comm_q <= 1'b0;
@@ -2395,6 +2399,8 @@ module ppc604_dcache_vipt #(
 				sb_tail          <= next_tail;
 				sb_commit_ptr    <= next_cptr;
 				sb_count         <= next_cnt;
+				sb_space1_q      <= ~next_cnt[1];
+				sb_space2_q      <= (next_cnt == 2'd0);
 				sb_comm_cnt_q    <= next_ccnt;
 				sb_has_comm_q    <= sb_new_comm_c | (sb_comm_cnt_q[0] & ~sb_bg_drain & ~do_pop_fsm_c);
 			end
@@ -3163,6 +3169,9 @@ module ppc604_dcache_vipt #(
 			$fatal(1, "sb_comm_q set on invalid SB slot!");
 		if (~reset & (dbg_sb_valid_popcnt != sb_count))
 			$fatal(1, "sb_count=%0d diverged from sb_valid_q popcount=%0d!", sb_count, dbg_sb_valid_popcnt);
+		if (~reset & ((sb_space1_q != ~sb_count[1]) | (sb_space2_q != (sb_count == 2'd0)) |
+		              (sb_has_space != (~sb_count[1] & ~(d2_pass2_q & sb_count[0])))))
+			$fatal(1, "sb_space1_q/sb_space2_q diverged from sb_count=%0d!", sb_count);
 		if (~reset & (((sb_head ^ sb_count[0]) != sb_tail) |
 		              ((sb_head ^ sb_comm_cnt_q[0]) != sb_commit_ptr)))
 			$fatal(1, "SB circular pointer invariant violated: head=%0d cptr=%0d tail=%0d cnt=%0d ccnt=%0d",

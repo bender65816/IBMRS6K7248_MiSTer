@@ -39,6 +39,150 @@
 
 `default_nettype none
 
+module ppc604_is_fop_bank
+(
+	input  logic                    clk,
+	input  logic [11:0]             is_mux_en_g,
+	input  DSPPC604_pkg::dec_t      rf_src_dec,
+	input  logic                    rf_use_b,
+	input  logic [63:0]             rf_wr_fa,
+	input  logic [63:0]             rf_wr_fb,
+	input  logic [63:0]             rf_wr_fc,
+	input  DSPPC604_pkg::dec_t      is_dec,
+	input  logic                    is_use_b,
+	input  logic                    wb_fwd0_v,
+	input  logic [5:0]              wb_g0_rd,
+	input  logic [31:0]             wb_g0_val,
+	input  logic                    wb_fwd1_v,
+	input  logic [5:0]              wb_g1_rd,
+	input  logic [31:0]             wb_aux32,
+	input  ppc604_pkg::wb_commit_t  wr_in,
+	output logic [63:0]             is_fop_a_q,
+	output logic [63:0]             is_fop_b_q,
+	output logic [63:0]             is_fop_c_q
+);
+
+import DSPPC604_pkg::*;
+import ppc604_pkg::*;
+
+function automatic void snoop_rf_wb_on_wr_ops(
+	input  dec_t        d,
+	input  logic        use_b_in,
+	input  logic [63:0] wr_fa_in,
+	input  logic [63:0] wr_fb_in,
+	input  logic [63:0] wr_fc_in,
+	input  logic        wb_g0_v,
+	input  logic [5:0]  wb_g0_rd_in,
+	input  logic [31:0] wb_g0_val_in,
+	input  logic        wb_g1_v,
+	input  logic [5:0]  wb_g1_rd_in,
+	input  logic [31:0] wb_aux32_in,
+	output logic [63:0] fa_out,
+	output logic [63:0] fb_out,
+	output logic [63:0] fc_out
+);
+	logic fa_wb_a0, fa_wb_a1, fa_wb_b0, fa_wb_b1;
+	logic fb_wb_c0, fb_wb_c1;
+	logic [31:0] wb_fa_lo, wb_fa_hi, wb_fb_lo;
+	begin
+		fa_wb_a0 = d.ra_rd  & wb_g0_v & (wb_g0_rd_in == d.ra);
+		fa_wb_a1 = d.ra_rd  & wb_g1_v & (wb_g1_rd_in == d.ra);
+		fa_wb_b0 = use_b_in & wb_g0_v & (wb_g0_rd_in == d.rb);
+		fa_wb_b1 = use_b_in & wb_g1_v & (wb_g1_rd_in == d.rb);
+		fb_wb_c0 = d.rc_rd  & wb_g0_v & (wb_g0_rd_in == d.rc);
+		fb_wb_c1 = d.rc_rd  & wb_g1_v & (wb_g1_rd_in == d.rc);
+
+		wb_fa_lo      = fa_wb_a0 ? wb_g0_val_in : wb_aux32_in;
+		wb_fa_hi      = fa_wb_b0 ? wb_g0_val_in : wb_aux32_in;
+		wb_fb_lo      = fb_wb_c0 ? wb_g0_val_in : wb_aux32_in;
+
+		fa_out[31:0]  = (fa_wb_a0 | fa_wb_a1) ? wb_fa_lo : wr_fa_in[31:0];
+		fa_out[63:32] = (fa_wb_b0 | fa_wb_b1) ? wb_fa_hi : wr_fa_in[63:32];
+		fb_out[31:0]  = (fb_wb_c0 | fb_wb_c1) ? wb_fb_lo : wr_fb_in[31:0];
+		fb_out[63:32] = wr_fb_in[63:32];
+		fc_out        = wr_fc_in;
+	end
+endfunction
+
+function automatic void snoop_is_wb_wr_ops(
+	input  dec_t        d,
+	input  logic        use_b_in,
+	input  logic [63:0] fa_in,
+	input  logic [63:0] fb_in,
+	input  logic [63:0] fc_in,
+	input  logic        wb_g0_v,
+	input  logic [5:0]  wb_g0_rd_in,
+	input  logic [31:0] wb_g0_val_in,
+	input  logic        wb_g1_v,
+	input  logic [5:0]  wb_g1_rd_in,
+	input  logic [31:0] wb_aux32_in,
+	input  wb_commit_t  wr_c,
+	output logic [63:0] fa_out,
+	output logic [63:0] fb_out,
+	output logic [63:0] fc_out
+);
+	logic fa_wb_a0, fa_wb_a1, fa_wb_b0, fa_wb_b1;
+	logic fa_wr_fp, fa_wr_a0, fa_wr_b0;
+	logic fb_wb_c0, fb_wb_c1, fb_wr_fp, fb_wr_c0;
+	logic fc_wr_fp;
+	logic [31:0] wb_fa_lo, wr_fa_lo, wb_fa_hi, wr_fa_hi, wb_fb_lo, wr_fb_lo;
+	begin
+		fa_wb_a0 = d.ra_rd  & wb_g0_v      & (wb_g0_rd_in == d.ra);
+		fa_wb_a1 = d.ra_rd  & wb_g1_v      & (wb_g1_rd_in == d.ra);
+		fa_wb_b0 = use_b_in & wb_g0_v      & (wb_g0_rd_in == d.rb);
+		fa_wb_b1 = use_b_in & wb_g1_v      & (wb_g1_rd_in == d.rb);
+		fa_wr_fp = d.fra_rd & wr_c.fpr_we  & (wr_c.fpr_rd  == d.fra);
+		fa_wr_a0 = d.ra_rd  & wr_c.gpr_we0 & (wr_c.gpr_rd0 == d.ra);
+		fa_wr_b0 = use_b_in & wr_c.gpr_we0 & (wr_c.gpr_rd0 == d.rb);
+
+		wb_fa_lo      = fa_wb_a0 ? wb_g0_val_in : wb_aux32_in;
+		wr_fa_lo      = fa_wr_fp ? wr_c.fpr_wdata[31:0] : wr_c.gpr_wdata0;
+		fa_out[31:0]  = (fa_wb_a0 | fa_wb_a1) ? wb_fa_lo :
+		                (fa_wr_fp | fa_wr_a0) ? wr_fa_lo : fa_in[31:0];
+
+		wb_fa_hi      = fa_wb_b0 ? wb_g0_val_in : wb_aux32_in;
+		wr_fa_hi      = fa_wr_fp ? wr_c.fpr_wdata[63:32] : wr_c.gpr_wdata0;
+		fa_out[63:32] = (fa_wb_b0 | fa_wb_b1) ? wb_fa_hi :
+		                (fa_wr_fp | fa_wr_b0) ? wr_fa_hi : fa_in[63:32];
+
+		fb_wb_c0 = d.rc_rd  & wb_g0_v      & (wb_g0_rd_in == d.rc);
+		fb_wb_c1 = d.rc_rd  & wb_g1_v      & (wb_g1_rd_in == d.rc);
+		fb_wr_fp = d.frb_rd & wr_c.fpr_we  & (wr_c.fpr_rd  == d.frb);
+		fb_wr_c0 = d.rc_rd  & wr_c.gpr_we0 & (wr_c.gpr_rd0 == d.rc);
+
+		wb_fb_lo      = fb_wb_c0 ? wb_g0_val_in : wb_aux32_in;
+		wr_fb_lo      = fb_wr_fp ? wr_c.fpr_wdata[31:0] : wr_c.gpr_wdata0;
+		fb_out[31:0]  = (fb_wb_c0 | fb_wb_c1) ? wb_fb_lo :
+		                (fb_wr_fp | fb_wr_c0) ? wr_fb_lo : fb_in[31:0];
+		fb_out[63:32] = fb_wr_fp ? wr_c.fpr_wdata[63:32] : fb_in[63:32];
+
+		fc_wr_fp = d.frc_rd & wr_c.fpr_we & (wr_c.fpr_rd == d.frc);
+		fc_out   = fc_wr_fp ? wr_c.fpr_wdata : fc_in;
+	end
+endfunction
+
+logic [63:0] rf_snoop_fa, rf_snoop_fb, rf_snoop_fc;
+logic [63:0] is_snoop_fa, is_snoop_fb, is_snoop_fc;
+
+always_comb begin
+	snoop_rf_wb_on_wr_ops(rf_src_dec, rf_use_b, rf_wr_fa, rf_wr_fb, rf_wr_fc,
+	                      wb_fwd0_v, wb_g0_rd, wb_g0_val, wb_fwd1_v, wb_g1_rd, wb_aux32,
+	                      rf_snoop_fa, rf_snoop_fb, rf_snoop_fc);
+	snoop_is_wb_wr_ops(is_dec, is_use_b, is_fop_a_q, is_fop_b_q, is_fop_c_q,
+	                   wb_fwd0_v, wb_g0_rd, wb_g0_val, wb_fwd1_v, wb_g1_rd, wb_aux32,
+	                   wr_in, is_snoop_fa, is_snoop_fb, is_snoop_fc);
+end
+
+always_ff @(posedge clk) begin
+	for (int s = 0; s < 4; s++) begin
+		is_fop_a_q[16*s +: 16] <= is_mux_en_g[s]     ? rf_snoop_fa[16*s +: 16] : is_snoop_fa[16*s +: 16];
+		is_fop_b_q[16*s +: 16] <= is_mux_en_g[4 + s] ? rf_snoop_fb[16*s +: 16] : is_snoop_fb[16*s +: 16];
+		is_fop_c_q[16*s +: 16] <= is_mux_en_g[8 + s] ? rf_snoop_fc[16*s +: 16] : is_snoop_fc[16*s +: 16];
+	end
+end
+
+endmodule
+
 module ppc604_core
 #(
 	parameter int ITT_BITS = 8,
@@ -411,6 +555,7 @@ localparam int EX_W  = $bits(ex_op_t);
 localparam int EX_SL = (EX_W + 11) / 12;
 
 logic        ex_v, d1_v, d1b_v, d2_v, wb_v;
+(* dont_merge *) logic d1_v_ex_q;
 logic        d1_gld_v_q, d1_fld_v_q, d1b_gld_v_q, d1b_fld_v_q, d2_gld_v_q, d2_fld_v_q;
 logic        d1_dir_fpu_q, d1b_dir_fpu_q, d2_dir_fpu_q;
 logic        d1_ras_op_q, d1b_ras_op_q, d2_ras_op_q, d1b_unsafe_q, d2_unsafe_q;
@@ -518,8 +663,9 @@ logic [31:0] trace_pc_q, trace_insn_q, trace_fold_insn_q;
 logic [9:0]  wb_spr_idx_q;
 logic [4:0]  wb_sys_op_q;
 logic        wb_spr_v_core_q;
-assign       wb_fwd0_v    = wb_v & wb_has_g0_q;
-assign       wb_fwd1_v    = wb_v & wb_q.upd_we;
+(* dont_merge, maxfan = 16 *) logic wb_fwd0_v_q, wb_fwd1_v_q;
+assign       wb_fwd0_v    = wb_fwd0_v_q;
+assign       wb_fwd1_v    = wb_fwd1_v_q;
 assign       wb_fpr_fwd_v = wb_spr_v_core_q & wb_has_fp_q;
 (* dont_merge *) logic wb_valid_dc_q;
 (* dont_merge *) logic wb_lfs_pend_q;
@@ -800,125 +946,6 @@ function automatic void snoop_wr_ops(
 		fb_out[63:32] = fb_fp ? wr_in.fpr_wdata[63:32] : fb_in[63:32];
 
 		fc_out = (d.frc_rd & wr_in.fpr_we & (wr_in.fpr_rd == d.frc)) ? wr_in.fpr_wdata : fc_in;
-	end
-endfunction
-
-// Flat 2-level parallel WB(GPR)+WR(GPR+FPR) operand snoop for RF -> IS (WB FPR moves to WR on next cycle!)
-function automatic void snoop_rf_wb_wr_ops(
-	input  dec_t        d,
-	input  logic        use_b_in,
-	input  logic [63:0] fa_in,
-	input  logic [63:0] fb_in,
-	input  logic [63:0] fc_in,
-	input  logic        wb_g0_v,
-	input  logic [5:0]  wb_g0_rd,
-	input  logic [31:0] wb_g0_val,
-	input  logic        wb_g1_v,
-	input  logic [5:0]  wb_g1_rd,
-	input  logic [31:0] wb_aux32,
-	input  wb_commit_t  wr_in,
-	output logic [63:0] fa_out,
-	output logic [63:0] fb_out,
-	output logic [63:0] fc_out
-);
-	logic fa_wb_a0, fa_wb_a1, fa_wb_b0, fa_wb_b1;
-	logic fa_wr_fp, fa_wr_a0, fa_wr_a1, fa_wr_b0, fa_wr_b1;
-	logic fb_wb_c0, fb_wb_c1, fb_wr_fp, fb_wr_c0, fb_wr_c1;
-	logic fc_wr_fp;
-	logic [31:0] wb_fa_lo, wr_fa_lo, wb_fa_hi, wr_fa_hi, wb_fb_lo, wr_fb_lo;
-	begin
-		fa_wb_a0 = d.ra_rd  & wb_g0_v       & (wb_g0_rd      == d.ra);
-		fa_wb_a1 = d.ra_rd  & wb_g1_v       & (wb_g1_rd      == d.ra);
-		fa_wb_b0 = use_b_in & wb_g0_v       & (wb_g0_rd      == d.rb);
-		fa_wb_b1 = use_b_in & wb_g1_v       & (wb_g1_rd      == d.rb);
-		fa_wr_fp = d.fra_rd & wr_in.fpr_we  & (wr_in.fpr_rd  == d.fra);
-		fa_wr_a0 = d.ra_rd  & wr_in.gpr_we0 & (wr_in.gpr_rd0 == d.ra);
-		fa_wr_a1 = d.ra_rd  & wr_in.gpr_we1 & (wr_in.gpr_rd1 == d.ra);
-		fa_wr_b0 = use_b_in & wr_in.gpr_we0 & (wr_in.gpr_rd0 == d.rb);
-		fa_wr_b1 = use_b_in & wr_in.gpr_we1 & (wr_in.gpr_rd1 == d.rb);
-
-		wb_fa_lo      = fa_wb_a0 ? wb_g0_val : wb_aux32;
-		wr_fa_lo      = fa_wr_fp ? wr_in.fpr_wdata[31:0] : (fa_wr_a0 ? wr_in.gpr_wdata0 : wr_in.gpr_wdata1);
-		fa_out[31:0]  = (fa_wb_a0 | fa_wb_a1)            ? wb_fa_lo :
-		                (fa_wr_fp | fa_wr_a0 | fa_wr_a1) ? wr_fa_lo : fa_in[31:0];
-
-		wb_fa_hi      = fa_wb_b0 ? wb_g0_val : wb_aux32;
-		wr_fa_hi      = fa_wr_fp ? wr_in.fpr_wdata[63:32] : (fa_wr_b0 ? wr_in.gpr_wdata0 : wr_in.gpr_wdata1);
-		fa_out[63:32] = (fa_wb_b0 | fa_wb_b1)            ? wb_fa_hi :
-		                (fa_wr_fp | fa_wr_b0 | fa_wr_b1) ? wr_fa_hi : fa_in[63:32];
-
-		fb_wb_c0 = d.rc_rd  & wb_g0_v       & (wb_g0_rd      == d.rc);
-		fb_wb_c1 = d.rc_rd  & wb_g1_v       & (wb_g1_rd      == d.rc);
-		fb_wr_fp = d.frb_rd & wr_in.fpr_we  & (wr_in.fpr_rd  == d.frb);
-		fb_wr_c0 = d.rc_rd  & wr_in.gpr_we0 & (wr_in.gpr_rd0 == d.rc);
-		fb_wr_c1 = d.rc_rd  & wr_in.gpr_we1 & (wr_in.gpr_rd1 == d.rc);
-
-		wb_fb_lo      = fb_wb_c0 ? wb_g0_val : wb_aux32;
-		wr_fb_lo      = fb_wr_fp ? wr_in.fpr_wdata[31:0] : (fb_wr_c0 ? wr_in.gpr_wdata0 : wr_in.gpr_wdata1);
-		fb_out[31:0]  = (fb_wb_c0 | fb_wb_c1)            ? wb_fb_lo :
-		                (fb_wr_fp | fb_wr_c0 | fb_wr_c1) ? wr_fb_lo : fb_in[31:0];
-		fb_out[63:32] = fb_wr_fp ? wr_in.fpr_wdata[63:32] : fb_in[63:32];
-
-		fc_wr_fp = d.frc_rd & wr_in.fpr_we & (wr_in.fpr_rd == d.frc);
-		fc_out   = fc_wr_fp ? wr_in.fpr_wdata : fc_in;
-	end
-endfunction
-
-// Flat 2-level parallel held-IS WB(GPR)+WR(GPR+FPR) operand snoop (wb_g1 already snooped aux32 in WB!)
-function automatic void snoop_is_wb_wr_ops(
-	input  dec_t        d,
-	input  logic        use_b_in,
-	input  logic [63:0] fa_in,
-	input  logic [63:0] fb_in,
-	input  logic [63:0] fc_in,
-	input  logic        wb_g0_v,
-	input  logic [5:0]  wb_g0_rd,
-	input  logic [31:0] wb_g0_val,
-	input  logic        wb_g1_v,
-	input  logic [5:0]  wb_g1_rd,
-	input  logic [31:0] wb_aux32,
-	input  wb_commit_t  wr_in,
-	output logic [63:0] fa_out,
-	output logic [63:0] fb_out,
-	output logic [63:0] fc_out
-);
-	logic fa_wb_a0, fa_wb_a1, fa_wb_b0, fa_wb_b1;
-	logic fa_wr_fp, fa_wr_a0, fa_wr_b0;
-	logic fb_wb_c0, fb_wb_c1, fb_wr_fp, fb_wr_c0;
-	logic fc_wr_fp;
-	logic [31:0] wb_fa_lo, wr_fa_lo, wb_fa_hi, wr_fa_hi, wb_fb_lo, wr_fb_lo;
-	begin
-		fa_wb_a0 = d.ra_rd  & wb_g0_v       & (wb_g0_rd      == d.ra);
-		fa_wb_a1 = d.ra_rd  & wb_g1_v       & (wb_g1_rd      == d.ra);
-		fa_wb_b0 = use_b_in & wb_g0_v       & (wb_g0_rd      == d.rb);
-		fa_wb_b1 = use_b_in & wb_g1_v       & (wb_g1_rd      == d.rb);
-		fa_wr_fp = d.fra_rd & wr_in.fpr_we  & (wr_in.fpr_rd  == d.fra);
-		fa_wr_a0 = d.ra_rd  & wr_in.gpr_we0 & (wr_in.gpr_rd0 == d.ra);
-		fa_wr_b0 = use_b_in & wr_in.gpr_we0 & (wr_in.gpr_rd0 == d.rb);
-
-		wb_fa_lo      = fa_wb_a0 ? wb_g0_val : wb_aux32;
-		wr_fa_lo      = fa_wr_fp ? wr_in.fpr_wdata[31:0] : wr_in.gpr_wdata0;
-		fa_out[31:0]  = (fa_wb_a0 | fa_wb_a1) ? wb_fa_lo :
-		                (fa_wr_fp | fa_wr_a0) ? wr_fa_lo : fa_in[31:0];
-
-		wb_fa_hi      = fa_wb_b0 ? wb_g0_val : wb_aux32;
-		wr_fa_hi      = fa_wr_fp ? wr_in.fpr_wdata[63:32] : wr_in.gpr_wdata0;
-		fa_out[63:32] = (fa_wb_b0 | fa_wb_b1) ? wb_fa_hi :
-		                (fa_wr_fp | fa_wr_b0) ? wr_fa_hi : fa_in[63:32];
-
-		fb_wb_c0 = d.rc_rd  & wb_g0_v       & (wb_g0_rd      == d.rc);
-		fb_wb_c1 = d.rc_rd  & wb_g1_v       & (wb_g1_rd      == d.rc);
-		fb_wr_fp = d.frb_rd & wr_in.fpr_we  & (wr_in.fpr_rd  == d.frb);
-		fb_wr_c0 = d.rc_rd  & wr_in.gpr_we0 & (wr_in.gpr_rd0 == d.rc);
-
-		wb_fb_lo      = fb_wb_c0 ? wb_g0_val : wb_aux32;
-		wr_fb_lo      = fb_wr_fp ? wr_in.fpr_wdata[31:0] : wr_in.gpr_wdata0;
-		fb_out[31:0]  = (fb_wb_c0 | fb_wb_c1) ? wb_fb_lo :
-		                (fb_wr_fp | fb_wr_c0) ? wr_fb_lo : fb_in[31:0];
-		fb_out[63:32] = fb_wr_fp ? wr_in.fpr_wdata[63:32] : fb_in[63:32];
-
-		fc_wr_fp = d.frc_rd & wr_in.fpr_we & (wr_in.fpr_rd == d.frc);
-		fc_out   = fc_wr_fp ? wr_in.fpr_wdata : fc_in;
 	end
 endfunction
 
@@ -1445,15 +1472,24 @@ wire is_fast_alu_gpr  = ~is_pre_exc & (is_fast_add_q | is_fast_log_q | is_fast_e
 wire is_fast_mem_upd  = ~is_pre_exc & is_is_mem & (is_dec.upd | (is_dec.mem_wr & is_dec.rd_wr));
 wire is_fast_cmp_d    = is_alu_op_raw & (is_dec.ic.alu_op == ALU_CMP);
 
-// Shared 32-bit adder (ADD/SUB/CMP/memory AGU EA), OV, CA
-wire        is_add_inv_a = is_alu_op_raw & is_dec.ic.inv_a;
-wire [31:0] is_add_a     = is_add_inv_a ? ~is_op_a : is_op_a;
+// Shared 32-bit 4x8 carry-select adder (ADD/SUB/CMP/memory AGU EA), OV, CA
+wire        is_add_inv_a  = is_alu_op_raw & is_dec.ic.inv_a;
+wire [31:0] is_add_a      = is_add_inv_a ? ~is_op_a : is_op_a;
 wire        is_add_ci     = is_alu_op_raw & ((is_dec.ic.cin == CIN_ONE) | ((is_dec.ic.cin == CIN_CA) & is_ca_in));
-wire [17:0] is_add_lo_raw = {1'b0, is_add_a[15:0], 1'b1} + {1'b0, is_op_b[15:0], is_add_ci};
-wire [16:0] is_add_hi_c0  = {1'b0, is_add_a[31:16]} + {1'b0, is_op_b[31:16]};
-wire [17:0] is_add_hi_c1r = {1'b0, is_add_a[31:16], 1'b1} + {1'b0, is_op_b[31:16], 1'b1};
-wire [16:0] is_add_hi     = is_add_lo_raw[17] ? is_add_hi_c1r[17:1] : is_add_hi_c0;
-wire [32:0] is_add_sum    = {is_add_hi, is_add_lo_raw[16:1]};
+wire [9:0]  is_add_b0_raw = {1'b0, is_add_a[7:0],   1'b1} + {1'b0, is_op_b[7:0],   is_add_ci};
+wire [8:0]  is_add_b1_c0  = {1'b0, is_add_a[15:8]}        + {1'b0, is_op_b[15:8]};
+wire [9:0]  is_add_b1_c1r = {1'b0, is_add_a[15:8],  1'b1} + {1'b0, is_op_b[15:8],  1'b1};
+wire [8:0]  is_add_b2_c0  = {1'b0, is_add_a[23:16]}       + {1'b0, is_op_b[23:16]};
+wire [9:0]  is_add_b2_c1r = {1'b0, is_add_a[23:16], 1'b1} + {1'b0, is_op_b[23:16], 1'b1};
+wire [8:0]  is_add_b3_c0  = {1'b0, is_add_a[31:24]}       + {1'b0, is_op_b[31:24]};
+wire [9:0]  is_add_b3_c1r = {1'b0, is_add_a[31:24], 1'b1} + {1'b0, is_op_b[31:24], 1'b1};
+wire        is_add_c8     = is_add_b0_raw[9];
+wire        is_add_c16    = is_add_c8 ? is_add_b1_c1r[9] : is_add_b1_c0[8];
+wire        is_add_c24    = (is_add_c8 ? is_add_b1_c1r[9] : is_add_b1_c0[8]) ? is_add_b2_c1r[9] : is_add_b2_c0[8];
+wire [7:0]  is_add_b1     = is_add_c8  ? is_add_b1_c1r[8:1] : is_add_b1_c0[7:0];
+wire [7:0]  is_add_b2     = is_add_c16 ? is_add_b2_c1r[8:1] : is_add_b2_c0[7:0];
+wire [8:0]  is_add_b3     = is_add_c24 ? is_add_b3_c1r[9:1] : is_add_b3_c0;
+wire [32:0] is_add_sum    = {is_add_b3, is_add_b2, is_add_b1, is_add_b0_raw[8:1]};
 wire [31:0] is_add_or_ea = {is_add_sum[31:5], is_fast_dcbz_q ? 5'd0 : is_add_sum[4:0]};
 wire        is_add_ov    = (is_add_a[31] == is_op_b[31]) & (is_add_sum[31] != is_add_a[31]);
 
@@ -2039,14 +2075,38 @@ wire wb_stall_fast    = wb_stall_fast_q;
 assign lfs_valid_i = wb_lfs_fpu_q & wb_lfs_is_den & (lfs_st == 2'd0) & ~flush_ex_q;
 assign lfs_word_i  = wb_q.rd_val[31:0];
 
-// D2 / D1B / D1A / EX / IS advance controls (8-bank replicated 1-LUT D1B/D2 ENAs -> <=53 FFs per LUT!)
+// D2 / D1B / D1A / EX / IS advance controls (9 parallel dc_d2_resp_valid lcell buffers block cross-group CSE daisy-chaining!)
+wire dc_resp_dctrl_w, dc_resp_d2_w, dc_resp_d1b_w, dc_resp_d1_w, dc_resp_deq_w;
+wire dc_resp_ex_w, dc_resp_cap_w, dc_resp_is_w, dc_resp_ismux_w;
+`ifdef VERILATOR
+assign dc_resp_dctrl_w = dc_d2_resp_valid;
+assign dc_resp_d2_w    = dc_d2_resp_valid;
+assign dc_resp_d1b_w   = dc_d2_resp_valid;
+assign dc_resp_d1_w    = dc_d2_resp_valid;
+assign dc_resp_deq_w   = dc_d2_resp_valid;
+assign dc_resp_ex_w    = dc_d2_resp_valid;
+assign dc_resp_cap_w   = dc_d2_resp_valid;
+assign dc_resp_is_w    = dc_d2_resp_valid;
+assign dc_resp_ismux_w = dc_d2_resp_valid;
+`else
+lcell u_resp_dctrl_en_lc (.in(dc_d2_resp_valid), .out(dc_resp_dctrl_w));
+lcell u_resp_d2_en_lc    (.in(dc_d2_resp_valid), .out(dc_resp_d2_w));
+lcell u_resp_d1b_en_lc   (.in(dc_d2_resp_valid), .out(dc_resp_d1b_w));
+lcell u_resp_d1_en_lc    (.in(dc_d2_resp_valid), .out(dc_resp_d1_w));
+lcell u_resp_deq_en_lc   (.in(dc_d2_resp_valid), .out(dc_resp_deq_w));
+lcell u_resp_ex_en_lc    (.in(dc_d2_resp_valid), .out(dc_resp_ex_w));
+lcell u_resp_cap_en_lc   (.in(dc_d2_resp_valid), .out(dc_resp_cap_w));
+lcell u_resp_is_en_lc    (.in(dc_d2_resp_valid), .out(dc_resp_is_w));
+lcell u_resp_ismux_en_lc (.in(dc_d2_resp_valid), .out(dc_resp_ismux_w));
+`endif
+
 wire d2_wb_blk        = d2_v & wb_stall_fast;
 wire d2_mem_wait      = d2_is_mem_v_q & ~dc_d2_resp_valid;
 wire d2_slot_ready;
 `ifdef VERILATOR
 assign d2_slot_ready  = ~(d2_wb_blk | d2_mem_wait);
 `else
-wire d2_ctrl_in_w     = ~((d2_v & wb_stall_fast_q) | (d2_is_mem_v_q & ~dc_d2_resp_valid));
+wire d2_ctrl_in_w     = ~((d2_v & wb_stall_fast_q) | (d2_is_mem_v_q & ~dc_resp_dctrl_w));
 lcell u_d2_ctrl_en_lc (.in(d2_ctrl_in_w), .out(d2_slot_ready));
 `endif
 wire d2_advance       = d2_v & d2_slot_ready & ~flush_pipe_q;
@@ -2066,9 +2126,9 @@ logic [15:0] d1_en_b;
 genvar gi_d_en;
 generate
 	for (gi_d_en = 0; gi_d_en < 4; gi_d_en++) begin : g_dstage_en_lc
-		wire d2_in  = ~((d2_v & wb_stall_fast_q) | (d2_is_mem_v_q & ~dc_d2_resp_valid));
-		wire d1b_in = ~d1b_v | ~((d2_v & wb_stall_fast_q) | (d2_is_mem_v_q & ~dc_d2_resp_valid));
-		wire d1_in  = ~d1_v  | ~d1b_v | ~((d2_v & wb_stall_fast_q) | (d2_is_mem_v_q & ~dc_d2_resp_valid));
+		wire d2_in  = ~((d2_v & wb_stall_fast_q) | (d2_is_mem_v_q & ~dc_resp_d2_w));
+		wire d1b_in = ~d1b_v | ~((d2_v & wb_stall_fast_q) | (d2_is_mem_v_q & ~dc_resp_d1b_w));
+		wire d1_in  = ~d1_v  | ~d1b_v | ~((d2_v & wb_stall_fast_q) | (d2_is_mem_v_q & ~dc_resp_d1_w));
 `ifdef VERILATOR
 		assign d2_en_g[gi_d_en]  = d2_in;
 		assign d1b_en_g[gi_d_en] = d1b_in;
@@ -2081,13 +2141,13 @@ generate
 	end
 endgenerate
 `ifdef VERILATOR
-assign d2_eq_en_w  = ~((d2_v & wb_stall_fast_q) | (d2_is_mem_v_q & ~dc_d2_resp_valid));
-assign d1b_eq_en_w = ~d1b_v | ~((d2_v & wb_stall_fast_q) | (d2_is_mem_v_q & ~dc_d2_resp_valid));
-assign d1_eq_en_w  = ~d1_v  | ~d1b_v | ~((d2_v & wb_stall_fast_q) | (d2_is_mem_v_q & ~dc_d2_resp_valid));
+assign d2_eq_en_w  = ~((d2_v & wb_stall_fast_q) | (d2_is_mem_v_q & ~dc_resp_deq_w));
+assign d1b_eq_en_w = ~d1b_v | ~((d2_v & wb_stall_fast_q) | (d2_is_mem_v_q & ~dc_resp_deq_w));
+assign d1_eq_en_w  = ~d1_v  | ~d1b_v | ~((d2_v & wb_stall_fast_q) | (d2_is_mem_v_q & ~dc_resp_deq_w));
 `else
-wire d2_eq_in_w  = ~((d2_v & wb_stall_fast_q) | (d2_is_mem_v_q & ~dc_d2_resp_valid));
-wire d1b_eq_in_w = ~d1b_v | ~((d2_v & wb_stall_fast_q) | (d2_is_mem_v_q & ~dc_d2_resp_valid));
-wire d1_eq_in_w  = ~d1_v  | ~d1b_v | ~((d2_v & wb_stall_fast_q) | (d2_is_mem_v_q & ~dc_d2_resp_valid));
+wire d2_eq_in_w  = ~((d2_v & wb_stall_fast_q) | (d2_is_mem_v_q & ~dc_resp_deq_w));
+wire d1b_eq_in_w = ~d1b_v | ~((d2_v & wb_stall_fast_q) | (d2_is_mem_v_q & ~dc_resp_deq_w));
+wire d1_eq_in_w  = ~d1_v  | ~d1b_v | ~((d2_v & wb_stall_fast_q) | (d2_is_mem_v_q & ~dc_resp_deq_w));
 lcell u_d2_eq_en_lc  (.in(d2_eq_in_w),  .out(d2_eq_en_w));
 lcell u_d1b_eq_en_lc (.in(d1b_eq_in_w), .out(d1b_eq_en_w));
 lcell u_d1_eq_en_lc  (.in(d1_eq_in_w),  .out(d1_eq_en_w));
@@ -2139,13 +2199,15 @@ wire d1_v_nxt      = d1_nmem_w | (d1_mem_w & dc_ex_ready) |
 
 always_ff @(posedge clk) begin
 	if (reset) begin
-		d2_v  <= 1'b0;
-		d1b_v <= 1'b0;
-		d1_v  <= 1'b0;
+		d2_v      <= 1'b0;
+		d1b_v     <= 1'b0;
+		d1_v      <= 1'b0;
+		d1_v_ex_q <= 1'b0;
 	end else begin
-		d2_v  <= d2_v_nxt;
-		d1b_v <= d1b_v_nxt;
-		d1_v  <= d1_v_nxt;
+		d2_v      <= d2_v_nxt;
+		d1b_v     <= d1b_v_nxt;
+		d1_v      <= d1_v_nxt;
+		d1_v_ex_q <= d1_v_nxt;
 	end
 end
 
@@ -2158,14 +2220,20 @@ always_ff @(posedge clk) begin
 			$fatal(1, "ppc604_core: d1b_v_nxt cofactor mismatch");
 		if (d1_v_nxt  != (~flush_pipe_q & (d1_slot_ready ? ex_can_leave : d1_v)))
 			$fatal(1, "ppc604_core: d1_v_nxt cofactor mismatch");
+		if (d1_v_ex_q != d1_v)
+			$fatal(1, "ppc604_core: d1_v_ex_q mismatch");
+		if (is_add_sum != ({1'b0, is_add_a} + {1'b0, is_op_b} + {32'd0, is_add_ci}))
+			$fatal(1, "ppc604_core: 4x8 carry-select is_add_sum mismatch");
+		if ((wb_fwd0_v != (wb_v & wb_has_g0_q)) | (wb_fwd1_v != (wb_v & wb_q.upd_we)))
+			$fatal(1, "ppc604_core: wb_fwd0/1_v_q mismatch");
 	end
 end
 /* synthesis translate_on */
 
 // Direct 1.0-IPC IS -> EX fast/mem/CQ-FPU admission factored into ONE SINGLE 6-input LUT6 from {dc_ex_ready, dc_d2_resp_valid}!
 // Adding ex_fpu_cq_fire_raw lets independent FPU ops issue back-to-back at 1.0 IPC with 0 dead EX bubbles!
-wire d1_free_no_m  = ~d1_v | ~d1b_v | ~d2_v | (~wb_stall_fast_q & ~d2_is_mem_v_q);
-wire d1_need_hit   = d1_v & d1b_v & d2_v & ~wb_stall_fast_q & d2_is_mem_v_q;
+wire d1_free_no_m  = ~d1_v_ex_q | ~d1b_v | ~d2_v | (~wb_stall_fast_q & ~d2_is_mem_v_q);
+wire d1_need_hit   = d1_v_ex_q & d1b_v & d2_v & ~wb_stall_fast_q & d2_is_mem_v_q;
 wire ex_free2_w    = ~ex_v | (ex_v & ex_q.is_fast_unit & ~ex_cap_busy &
                                              (~ex_q.is_mul | mul_st[1]) & ~flush_pipe_q & d1_free_no_m) |
                                      ex_fpu_cq_fire_raw;
@@ -2211,8 +2279,8 @@ logic [10:0] is_en_b;
 genvar gi_en;
 generate
 	for (gi_en = 0; gi_en < 4; gi_en++) begin : g_ex_en_lc
-		wire ex_in = ex_free2_w | (ex_mem_d1_w & dc_ex_ready) | (ex_fast_hit_w & dc_d2_resp_valid) |
-		             (ex_mem_hit_w & dc_ex_ready & dc_d2_resp_valid);
+		wire ex_in = ex_free2_w | (ex_mem_d1_w & dc_ex_ready) | (ex_fast_hit_w & dc_resp_ex_w) |
+		             (ex_mem_hit_w & dc_ex_ready & dc_resp_ex_w);
 `ifdef VERILATOR
 		assign ex_en_g[gi_en] = ex_in;
 `else
@@ -2220,8 +2288,8 @@ generate
 `endif
 	end
 	for (gi_en = 0; gi_en < 2; gi_en++) begin : g_ex_eq_en_lc
-		wire ex_eq_in = ex_free2_w | (ex_mem_d1_w & dc_ex_ready) | (ex_fast_hit_w & dc_d2_resp_valid) |
-		                (ex_mem_hit_w & dc_ex_ready & dc_d2_resp_valid);
+		wire ex_eq_in = ex_free2_w | (ex_mem_d1_w & dc_ex_ready) | (ex_fast_hit_w & dc_resp_ex_w) |
+		                (ex_mem_hit_w & dc_ex_ready & dc_resp_ex_w);
 `ifdef VERILATOR
 		assign ex_eq_en_g[gi_en] = ex_eq_in;
 `else
@@ -2229,8 +2297,8 @@ generate
 `endif
 	end
 	for (gi_en = 0; gi_en < 3; gi_en++) begin : g_is_en_lc
-		wire is_in = is_go_free2_w | (is_go_mem_d1_w & dc_ex_ready) | (is_go_fast_hit_w & dc_d2_resp_valid) |
-		             (is_go_mem_hit_w & dc_ex_ready & dc_d2_resp_valid);
+		wire is_in = is_go_free2_w | (is_go_mem_d1_w & dc_ex_ready) | (is_go_fast_hit_w & dc_resp_is_w) |
+		             (is_go_mem_hit_w & dc_ex_ready & dc_resp_is_w);
 `ifdef VERILATOR
 		assign is_en_g[gi_en] = is_in;
 `else
@@ -2238,8 +2306,8 @@ generate
 `endif
 	end
 	for (gi_en = 0; gi_en < 15; gi_en++) begin : g_is_mux_en_lc
-		wire is_mux_in = is_go_free2_w | (is_go_mem_d1_w & dc_ex_ready) | (is_go_fast_hit_w & dc_d2_resp_valid) |
-		                 (is_go_mem_hit_w & dc_ex_ready & dc_d2_resp_valid);
+		wire is_mux_in = is_go_free2_w | (is_go_mem_d1_w & dc_ex_ready) | (is_go_fast_hit_w & dc_resp_ismux_w) |
+		                 (is_go_mem_hit_w & dc_ex_ready & dc_resp_ismux_w);
 `ifdef VERILATOR
 		assign is_mux_en_g[gi_en] = is_mux_in;
 `else
@@ -2247,8 +2315,8 @@ generate
 `endif
 	end
 	for (gi_en = 0; gi_en < 5; gi_en++) begin : g_ex_cap_en_lc
-		wire cap_in = ex_free2_w | (ex_mem_d1_w & dc_ex_ready) | (ex_cap_hit_w[gi_en] & dc_d2_resp_valid) |
-		              (ex_mem_hit_w & dc_ex_ready & dc_d2_resp_valid);
+		wire cap_in = ex_free2_w | (ex_mem_d1_w & dc_ex_ready) | (ex_cap_hit_w[gi_en] & dc_resp_cap_w) |
+		              (ex_mem_hit_w & dc_ex_ready & dc_resp_cap_w);
 `ifdef VERILATOR
 		assign ex_cap_en_g[gi_en] = cap_in;
 `else
@@ -2266,11 +2334,11 @@ always_comb begin
 end
 wire is_load_en;
 `ifdef VERILATOR
-assign is_load_en = is_go_free2_w | (is_go_mem_d1_w & dc_ex_ready) | (is_go_fast_hit_w & dc_d2_resp_valid) |
-                    (is_go_mem_hit_w & dc_ex_ready & dc_d2_resp_valid);
+assign is_load_en = is_go_free2_w | (is_go_mem_d1_w & dc_ex_ready) | (is_go_fast_hit_w & dc_resp_is_w) |
+                    (is_go_mem_hit_w & dc_ex_ready & dc_resp_is_w);
 `else
-wire is_rf_en_in_w = is_go_free2_w | (is_go_mem_d1_w & dc_ex_ready) | (is_go_fast_hit_w & dc_d2_resp_valid) |
-                     (is_go_mem_hit_w & dc_ex_ready & dc_d2_resp_valid);
+wire is_rf_en_in_w = is_go_free2_w | (is_go_mem_d1_w & dc_ex_ready) | (is_go_fast_hit_w & dc_resp_is_w) |
+                     (is_go_mem_hit_w & dc_ex_ready & dc_resp_is_w);
 lcell u_is_rf_en_lc (.in(is_rf_en_in_w), .out(is_load_en));
 `endif
 // 1-FF RF->IS skid handshake to u_id_rf: 100% severs u_dcache & IS from u_id_rf with 0 latency penalty!
@@ -2830,19 +2898,33 @@ wire [63:0] rf_base_fa = rf_held_op_q ? rf_hold_fa : rf_pack_fa;
 wire [63:0] rf_base_fb = rf_held_op_q ? rf_hold_fb : rf_pack_fb;
 wire [63:0] rf_base_fc = rf_held_op_q ? rf_hold_fc : rf_pack_fc;
 
-// Flat 2-level parallel RF (WB+WR) & held-IS (WB+WR) snoops evaluated BEFORE is_en_b[11..15]! (ZERO u_fpu_wrap!)
+// Flat 2-level parallel RF (WR) snoop + isolated u_is_fop_bank (MUX_RESTRUCTURE OFF -> 1-LUT outer is_mux_en_g mux!)
 logic [63:0] rf_wr_fa, rf_wr_fb, rf_wr_fc;
-logic [63:0] rf_snoop_fa, rf_snoop_fb, rf_snoop_fc;
-logic [63:0] is_snoop_fa, is_snoop_fb, is_snoop_fc;
 always_comb begin
 	snoop_wr_ops(rf_src_dec_w, rf_use_b_w, rf_base_fa, rf_base_fb, rf_base_fc, wr_q, rf_wr_fa, rf_wr_fb, rf_wr_fc);
-	snoop_rf_wb_wr_ops(rf_src_dec_w, rf_use_b_w, rf_base_fa, rf_base_fb, rf_base_fc,
-	                   wb_fwd0_v, wb_q.rd, wb_q.rd_val, wb_fwd1_v, wb_q.upd_ra, wb_q.aux32,
-	                   wr_q, rf_snoop_fa, rf_snoop_fb, rf_snoop_fc);
-	snoop_is_wb_wr_ops(is_dec, is_use_b_q, is_fop_a_q, is_fop_b_q, is_fop_c_q,
-	                   wb_fwd0_v, wb_q.rd, wb_q.rd_val, wb_fwd1_v, wb_q.upd_ra, wb_q.aux32,
-	                   wr_q, is_snoop_fa, is_snoop_fb, is_snoop_fc);
 end
+
+ppc604_is_fop_bank u_is_fop_bank (
+	.clk        (clk),
+	.is_mux_en_g(is_mux_en_g[11:0]),
+	.rf_src_dec (rf_src_dec_w),
+	.rf_use_b   (rf_use_b_w),
+	.rf_wr_fa   (rf_wr_fa),
+	.rf_wr_fb   (rf_wr_fb),
+	.rf_wr_fc   (rf_wr_fc),
+	.is_dec     (is_dec),
+	.is_use_b   (is_use_b_q),
+	.wb_fwd0_v  (wb_fwd0_v),
+	.wb_g0_rd   (wb_q.rd),
+	.wb_g0_val  (wb_q.rd_val),
+	.wb_fwd1_v  (wb_fwd1_v),
+	.wb_g1_rd   (wb_q.upd_ra),
+	.wb_aux32   (wb_q.aux32),
+	.wr_in      (wr_q),
+	.is_fop_a_q (is_fop_a_q),
+	.is_fop_b_q (is_fop_b_q),
+	.is_fop_c_q (is_fop_c_q)
+);
 
 // Pre-registered 1-bit IS GPR/FPR bypass match signals:
 // ALL 30 signals are 100% Shannon-cofactored BEFORE ex_eq_en_g / d1_eq_en_w / d1b_eq_en_w / d2_eq_en_w
@@ -3293,11 +3375,6 @@ always_ff @(posedge clk) begin
 		is_br_ctr_dec_q   <= in_br_ctr_dec_w;
 		is_br_fld_q       <= in_br_fld_w;
 	end
-	for (int s = 0; s < 4; s++) begin
-		is_fop_a_q[16*s +: 16] <= is_mux_en_g[s]     ? rf_snoop_fa[16*s +: 16] : is_snoop_fa[16*s +: 16];
-		is_fop_b_q[16*s +: 16] <= is_mux_en_g[4 + s] ? rf_snoop_fb[16*s +: 16] : is_snoop_fb[16*s +: 16];
-		is_fop_c_q[16*s +: 16] <= is_mux_en_g[8 + s] ? rf_snoop_fc[16*s +: 16] : is_snoop_fc[16*s +: 16];
-	end
 
 	// Pre-registered 1-bit IS GPR/FPR bypass match FFs (dedicated is_mux_en_g[12..14] leaf LUTs -> <=11 loads/LUT!)
 	is_ex_eq_a_q        <= is_mux_en_g[12] ? rf_ex_eq_a_w        : is_ex_eq_a_w;
@@ -3326,6 +3403,20 @@ always_ff @(posedge clk) begin
 	is_d1b_fld_eq_any_q <= is_mux_en_g[14] ? rf_d1b_fld_eq_any_w : is_d1b_fld_eq_any_w;
 	is_ex_fb_eq_q       <= is_mux_en_g[14] ? rf_ex_fb_eq_w       : is_ex_fb_eq_w;
 	is_d1_fb_eq_q       <= is_mux_en_g[14] ? rf_d1_fb_eq_w       : is_d1_fb_eq_w;
+end
+
+// Pre-registered WB -> IS GPR forwarding valid FFs (cuts fanout-51 wb_v LUT+IC off WB -> IS!)
+always_ff @(posedge clk) begin
+	if (reset) begin
+		wb_fwd0_v_q <= 1'b0;
+		wb_fwd1_v_q <= 1'b0;
+	end else if (flush_pipe_q) begin
+		wb_fwd0_v_q <= 1'b0;
+		wb_fwd1_v_q <= 1'b0;
+	end else if (~wb_hold_q) begin
+		wb_fwd0_v_q <= d2_advance & d2_q.rd_we & ~d2_q.rd_is_fp & ~d2_q.is_sys_rd;
+		wb_fwd1_v_q <= d2_advance & d2_q.upd_we;
+	end
 end
 
 // =========================================================================

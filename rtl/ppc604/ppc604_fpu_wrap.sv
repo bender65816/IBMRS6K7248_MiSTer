@@ -930,26 +930,55 @@ end
 
 wire               ue_b      = fpscr_q[B_UE];
 wire               oe_b      = fpscr_q[B_OE];
-wire               n_fix_bn  = ~norm_top65_w[64];
-wire [8:0]         lz_f0     = {1'b0, lz_q};
-wire [8:0]         lz9_p1_w  = {1'b0, lz_q} + 9'd1;
-wire [8:0]         lz_f1     = lz9_p1_w;
-wire [8:0]         lz_adj9_w = n_fix_bn ? lz9_p1_w : lz_f0;
-wire signed [13:0] top_adj_w = e_top_base_q - $signed({5'd0, lz_adj9_w});
-wire               n_tiny_f0 = (lz_f0 >= thr_tiny0_q);
-wire               n_tiny_f1 = (lz_f1 >= thr_tiny0_q);
-wire               n_tiny_w  = n_fix_bn ? n_tiny_f1 : n_tiny_f0;
-wire               n_tiny_p1 = n_tiny_f1;
-wire [4:0]         n_und_w   = und0_base_q + lz_adj9_w[4:0];
-wire [6:0]         n_ip_w    = ip0_base_q  + lz_adj9_w[6:0];
-wire [6:0]         n_ls_w    = ls0_base_q  + lz_adj9_w[6:0];
-wire               n_lcap_w  = sgl_q ? (top_adj_w < -14'sd151) : (top_adj_w < -14'sd1076);
-wire               n_tcap_w  = sgl_q ? (top_adj_w < -14'sd150) : (top_adj_w < -14'sd1046);
+wire               n_fix_bn   = ~norm_top65_w[64];
+wire [8:0]         lz_f0      = {1'b0, lz_q};
+wire [8:0]         lz9_p1_w   = {1'b0, lz_q} + 9'd1;
+wire [8:0]         lz_f1      = lz9_p1_w;
+wire signed [13:0] top_adj_f0 = e_top_base_q - $signed({5'd0, lz_f0});
+wire signed [13:0] top_adj_f1 = e_top_base_q - $signed({5'd0, lz_f1});
+wire               n_tiny_f0  = (lz_f0 >= thr_tiny0_q);
+wire               n_tiny_f1  = (lz_f1 >= thr_tiny0_q);
+wire               n_tiny_w   = n_fix_bn ? n_tiny_f1 : n_tiny_f0;
+wire               n_tiny_p1  = n_tiny_f1;
+wire [4:0]         n_und_f0   = und0_base_q + lz_f0[4:0];
+wire [4:0]         n_und_f1   = und0_base_q + lz_f1[4:0];
+wire [6:0]         n_ip_f0    = ip0_base_q  + lz_f0[6:0];
+wire [6:0]         n_ip_f1    = ip0_base_q  + lz_f1[6:0];
+wire [6:0]         n_ls_f0    = ls0_base_q  + lz_f0[6:0];
+wire [6:0]         n_ls_f1    = ls0_base_q  + lz_f1[6:0];
+wire               n_lcap_f0  = sgl_q ? (top_adj_f0 < -14'sd151) : (top_adj_f0 < -14'sd1076);
+wire               n_lcap_f1  = sgl_q ? (top_adj_f1 < -14'sd151) : (top_adj_f1 < -14'sd1076);
+wire               n_tcap_f0  = sgl_q ? (top_adj_f0 < -14'sd150) : (top_adj_f0 < -14'sd1046);
+wire               n_tcap_f1  = sgl_q ? (top_adj_f1 < -14'sd150) : (top_adj_f1 < -14'sd1046);
 
-wire [6:0] n_l_w = int_q ? ((top_adj_w > 14'sd63) ? 7'd0 : (top_adj_w < -14'sd2) ? 7'd65 : n_ip_w)
-                 : (n_tiny_w & ~ue_b) ? (n_lcap_w ? 7'd65 : n_ls_w)
-                 : (sgl_q ? 7'd40 : 7'd11);
-wire [4:0] n_tc_w = (~int_q & n_tiny_w & ~ue_b) ? (n_tcap_w ? 5'd24 : n_und_w) : 5'd0;
+wire [6:0] n_l_f0  = int_q ? ((top_adj_f0 > 14'sd63) ? 7'd0 : (top_adj_f0 < -14'sd2) ? 7'd65 : n_ip_f0)
+                   : (n_tiny_f0 & ~ue_b) ? (n_lcap_f0 ? 7'd65 : n_ls_f0)
+                   : (sgl_q ? 7'd40 : 7'd11);
+wire [6:0] n_l_f1  = int_q ? ((top_adj_f1 > 14'sd63) ? 7'd0 : (top_adj_f1 < -14'sd2) ? 7'd65 : n_ip_f1)
+                   : (n_tiny_f1 & ~ue_b) ? (n_lcap_f1 ? 7'd65 : n_ls_f1)
+                   : (sgl_q ? 7'd40 : 7'd11);
+wire [4:0] n_tc_f0 = (~int_q & n_tiny_f0 & ~ue_b) ? (n_tcap_f0 ? 5'd24 : n_und_f0) : 5'd0;
+wire [4:0] n_tc_f1 = (~int_q & n_tiny_f1 & ~ue_b) ? (n_tcap_f1 ? 5'd24 : n_und_f1) : 5'd0;
+wire [6:0] n_l_w   = n_fix_bn ? n_l_f1  : n_l_f0;
+wire [4:0] n_tc_w  = n_fix_bn ? n_tc_f1 : n_tc_f0;
+
+/* synthesis translate_off */
+wire [8:0]         sim_lz_adj9 = n_fix_bn ? lz9_p1_w : lz_f0;
+wire signed [13:0] sim_top_adj = e_top_base_q - $signed({5'd0, sim_lz_adj9});
+wire [4:0]         sim_n_und   = und0_base_q + sim_lz_adj9[4:0];
+wire [6:0]         sim_n_ip    = ip0_base_q  + sim_lz_adj9[6:0];
+wire [6:0]         sim_n_ls    = ls0_base_q  + sim_lz_adj9[6:0];
+wire               sim_n_lcap  = sgl_q ? (sim_top_adj < -14'sd151) : (sim_top_adj < -14'sd1076);
+wire               sim_n_tcap  = sgl_q ? (sim_top_adj < -14'sd150) : (sim_top_adj < -14'sd1046);
+wire [6:0]         sim_n_l     = int_q ? ((sim_top_adj > 14'sd63) ? 7'd0 : (sim_top_adj < -14'sd2) ? 7'd65 : sim_n_ip)
+                               : (n_tiny_w & ~ue_b) ? (sim_n_lcap ? 7'd65 : sim_n_ls)
+                               : (sgl_q ? 7'd40 : 7'd11);
+wire [4:0]         sim_n_tc    = (~int_q & n_tiny_w & ~ue_b) ? (sim_n_tcap ? 5'd24 : sim_n_und) : 5'd0;
+always_ff @(posedge clk) begin
+	if (~reset & (bstate == B_NORM) & ((n_l_w != sim_n_l) | (n_tc_w != sim_n_tc)))
+		$fatal(1, "ppc604_fpu_wrap: B_NORM n_l_w/n_tc_w cofactor mismatch");
+end
+/* synthesis translate_on */
 
 wire [11:0] bn_c0_f0    = ebias_n_q  - {3'd0, lz_f0};
 wire [11:0] bn_c0_f1    = ebias_n_q  - {3'd0, lz_f1};
