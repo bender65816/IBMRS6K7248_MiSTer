@@ -702,15 +702,10 @@ logic [31:0] wb_tbl, wb_tbu, wb_dec;
 logic        wb_dec_pending, wb_pmu_irq_pending;
 logic [31:0] wb_mmcr0, wb_mmcr1, wb_pmc1, wb_pmc2, wb_pmc3, wb_pmc4, wb_sia, wb_sda;
 
-// 1-stage shared pipelined BAT / SR bridge + packed reset-free MMU BAT / SR copies (only 16 BAT Vs/Vp bits reset!)
+// 1-stage shared pipelined BAT / SR sideband bridge into u_mmu
 logic        sb_bat_we_q, sb_sr_we_q;
 logic [3:0]  sb_widx_q;
 logic [31:0] sb_wdata_q;
-logic [7:0][25:0]  mmu_bat_u_q; // {BEPI[31:17], BL[12:2]} (reset-free)
-logic [7:0][1:0]   mmu_bat_v_q; // {Vs[1], Vp[0]} (reset to 0 -> all BATs disabled)
-logic [7:0][20:0]  mmu_bat_l_q; // {BRPN[31:17], WIMG[6:3], PP[1:0]} (reset-free)
-logic [15:0][31:0] mmu_bat_w;
-logic [15:0][31:0] mmu_sr_q;
 
 // Quiescence settle counter (ensures ID/RF empty after FQ drains)
 logic [1:0]  pipe_quiet_cnt;
@@ -953,39 +948,20 @@ function automatic void snoop_is_wb_wr_ops(
 endfunction
 
 // =========================================================================
-// Registered MMU BAT / SR Mirror (2-Stage Pipelined Bridge into u_mmu)
-// Reset-free BAT/SR payloads; only 16 BAT Vs/Vp valid bits reset to 0!
+// Registered MMU BAT / SR Sideband Bridge (BATs & M10K SRs stored inside u_mmu)
 // =========================================================================
-always_comb begin
-	for (int i = 0; i < 8; i++) begin
-		mmu_bat_w[2*i]     = {mmu_bat_u_q[i][25:11], 4'd0, mmu_bat_u_q[i][10:0], mmu_bat_v_q[i]};
-		mmu_bat_w[2*i + 1] = {mmu_bat_l_q[i][20:6], 10'd0, mmu_bat_l_q[i][5:2], 1'b0, mmu_bat_l_q[i][1:0]};
-	end
-end
-
 always_ff @(posedge clk) begin
 	sb_widx_q  <= wb_spr_bat_we ? wb_spr_bat_widx  : wb_spr_sr_widx;
 	sb_wdata_q <= wb_spr_bat_we ? wb_spr_bat_wdata : wb_spr_sr_wdata;
-	if (sb_bat_we_q) begin
-		if (sb_widx_q[0])
-			mmu_bat_l_q[sb_widx_q[3:1]] <= {sb_wdata_q[31:17], sb_wdata_q[6:3], sb_wdata_q[1:0]};
-		else
-			mmu_bat_u_q[sb_widx_q[3:1]] <= {sb_wdata_q[31:17], sb_wdata_q[12:2]};
-	end
-	if (sb_sr_we_q)
-		mmu_sr_q[sb_widx_q] <= sb_wdata_q;
 end
 
 always_ff @(posedge clk) begin
 	if (reset) begin
 		sb_bat_we_q <= 1'b0;
 		sb_sr_we_q  <= 1'b0;
-		mmu_bat_v_q <= '0;
 	end else begin
 		sb_bat_we_q <= wb_spr_bat_we;
 		sb_sr_we_q  <= wb_spr_sr_we;
-		if (sb_bat_we_q & ~sb_widx_q[0])
-			mmu_bat_v_q[sb_widx_q[3:1]] <= sb_wdata_q[1:0];
 	end
 end
 
@@ -2197,7 +2173,9 @@ assign dc_wb_older_busy = wb_valid_dc_q | d2_non_mem_dc_q |
 // =========================================================================
 assign mmu_tlbsync_req = is_v & ~is_pre_exc & is_tlbsync_raw_q;
 
-ppc604_mmu u_mmu (
+ppc604_mmu #(
+	.USE_PORT_SR_BAT (1'b0)
+) u_mmu (
 	.clk            (clk),
 	.reset          (reset),
 	.mmu_ready      (mmu_ready),
@@ -2205,8 +2183,12 @@ ppc604_mmu u_mmu (
 	.msr_ir         (msr_fan_q[MSR_IR]),
 	.msr_dr         (msr_mem_dr_q),
 	.msr_pr         (msr_mem_pr_q),
-	.bat            (mmu_bat_w),
-	.sr             (mmu_sr_q),
+	.bat            ('0),
+	.sr             ('0),
+	.bat_we_i       (sb_bat_we_q),
+	.sr_we_i        (sb_sr_we_q),
+	.sb_widx_i      (sb_widx_q),
+	.sb_wdata_i     (sb_wdata_q),
 	.sdr1           (wb_sdr1),
 	.tlbie_req      (wb_spr_tlbie_pulse),
 	.tlbie_ea       (wb_spr_tlbie_ea),

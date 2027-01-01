@@ -310,11 +310,12 @@ module ppc604_dcache_vipt #(
 	logic [19:0]           d1a_pred_rpn_q;   // EX-registered coherent RPN from real-mode / 4-entry uDTLB
 	(* dont_merge *) logic [1:0] d1a_pred_way_lo_q;  // EX-predicted way for D1A fast int32 load (severs tag_ram from data!)
 	(* dont_merge *) logic [1:0] d1a_pred_way_tag_q; // EX-predicted way for D1A tag verification
-	(* ramstyle = "logic" *) logic [1:0] way_pred_q [0:63]; // 64-entry pure-FF per-set MRU way predictor (0 MLABs!)
-	logic [3:0]            udtlb_v_q;        // 4-entry coherent EX load micro-DTLB for MSR[DR]=1 (flushed on wb_flush/PTW/DCFI)
-	logic [1:0]            udtlb_rr_q;
-	logic [19:0]           udtlb_vpn_q [0:3];
-	logic [19:0]           udtlb_rpn_q [0:3];
+	(* ramstyle = "M10K, no_rw_check" *) logic [1:0] way_pred_lo_ram  [0:SETS-1];
+	(* ramstyle = "M10K, no_rw_check" *) logic [1:0] way_pred_tag_ram [0:SETS-1];
+	logic [1:0]            udtlb_v_q;        // 2-entry coherent EX load micro-DTLB for MSR[DR]=1 (flushed on wb_flush/PTW/DCFI)
+	logic                  udtlb_rr_q;
+	logic [19:0]           udtlb_vpn_q [0:1];
+	logic [19:0]           udtlb_rpn_q [0:1];
 	logic                  d1a_stale_q;      // Set if D1A waited behind a stalled stage / M10K write and needs re-read
 	req_op_t               d1a_op_q;
 	logic                  d1a_pass2_q;      // 1 when D1A is executing pass 2 of an unaligned BE op
@@ -782,11 +783,11 @@ module ppc604_dcache_vipt #(
 	// D1A -> EX 1-bubble fast load-hit bypass (naturally-aligned integer loads + DW-aligned 64-bit lfd!)
 	// Uses EX-registered coherent uDTLB RPN (completely severs u_mmu from BOTH d1a_fast_ld_valid AND d1a_fast_ld_rdata!).
 	// uDTLB installs only verified cacheable loads and flushes on wb_flush / PTW / DCFI / ~MSR[DR] (exact in silicon!).
-	logic [3:0]            ex_udtlb_hit_c;
+	logic [1:0]            ex_udtlb_hit_c;
 	logic [19:0]           ex_udtlb_rpn_c;
 	always_comb begin
 		ex_udtlb_rpn_c = 20'd0;
-		for (int k = 0; k < 4; k++) begin
+		for (int k = 0; k < 2; k++) begin
 			ex_udtlb_hit_c[k] = udtlb_v_q[k] & (udtlb_vpn_q[k] == ex_ea[31:12]);
 			if (ex_udtlb_hit_c[k])
 				ex_udtlb_rpn_c |= udtlb_rpn_q[k];
@@ -1654,26 +1655,30 @@ module ppc604_dcache_vipt #(
 		end
 	endgenerate
 
+	wire                   way_pred_we_c    = d1b_valid_q & d1b_op_q.rd & (|(d1b_tag_hit_lo18_0 & d1b_tag_hit_hi2v_0));
+	wire [7:0]             way_pred_raddr_c = {mode_604e & ex_ea[12], ex_ea[11:5]};
+	always_ff @(posedge clk) begin
+		if (way_pred_we_c) begin
+			way_pred_lo_ram[d1b_set_idx_q]  <= d1b_hit_way_idx;
+			way_pred_tag_ram[d1b_set_idx_q] <= d1b_hit_way_idx;
+		end
+		d1a_pred_way_lo_q  <= `QNEXT_RDW_READ(way_pred_lo_ram,  way_pred_raddr_c, way_pred_we_c, d1b_set_idx_q);
+		d1a_pred_way_tag_q <= `QNEXT_RDW_READ(way_pred_tag_ram, way_pred_raddr_c, way_pred_we_c, d1b_set_idx_q);
+	end
+
 	// Reset-free Datapath, Payload, Store-Buffer Data/Addr/BE, CAM & Shared 256-bit Line Buffer!
 	always_ff @(posedge clk) begin
 		if (ex_launch) begin
 			d1a_pred_rpn_q     <= ~msr_dr ? ex_ea[31:12] : ex_udtlb_rpn_c;
-			d1a_pred_way_lo_q  <= way_pred_q[ex_ea[10:5]];
-			d1a_pred_way_tag_q <= way_pred_q[ex_ea[10:5]];
-		end
-		if (d1b_valid_q & d1b_op_q.rd & (|(d1b_tag_hit_lo18_0 & d1b_tag_hit_hi2v_0))) begin
-			way_pred_q[d1b_set_idx_q[5:0]] <= d1b_hit_way_idx;
 		end
 		if (d1b_valid_q & ~wb_flush & ~hid0_dcfi & ~mmu_ptw_busy & ~state[B_MMU_WAIT] & msr_dr &
 		    d1b_op_q.rd & ~d1b_op_q.we & d1b_mmu_valid_q & d1b_mmu_hit_q &
 		    ~d1b_mmu_dsi_q & ~d1b_mmu_align_q & ~d1b_mmu_wimg_q[2] & ~d1b_dabr_hit_q) begin
-			automatic logic [3:0] u_hit;
-			for (int k = 0; k < 4; k++)
+			automatic logic [1:0] u_hit;
+			for (int k = 0; k < 2; k++)
 				u_hit[k] = udtlb_v_q[k] & (udtlb_vpn_q[k] == d1b_op_q.ea[31:12]);
 			if (u_hit[0])      udtlb_rpn_q[0] <= d1b_tag_mmu_rpn_q;
 			else if (u_hit[1]) udtlb_rpn_q[1] <= d1b_tag_mmu_rpn_q;
-			else if (u_hit[2]) udtlb_rpn_q[2] <= d1b_tag_mmu_rpn_q;
-			else if (u_hit[3]) udtlb_rpn_q[3] <= d1b_tag_mmu_rpn_q;
 			else begin
 				udtlb_vpn_q[udtlb_rr_q] <= d1b_op_q.ea[31:12];
 				udtlb_rpn_q[udtlb_rr_q] <= d1b_tag_mmu_rpn_q;
@@ -2197,8 +2202,8 @@ module ppc604_dcache_vipt #(
 			d1a_valid_q         <= 1'b0;
 			d1a_from_ex_q       <= 1'b0;
 			d1a_fast_elig_q     <= 1'b0;
-			udtlb_v_q           <= 4'd0;
-			udtlb_rr_q          <= 2'd0;
+			udtlb_v_q           <= 2'd0;
+			udtlb_rr_q          <= 1'b0;
 			d1a_stale_q         <= 1'b0;
 			d1a_pass2_q         <= 1'b0;
 			d1b_valid_q         <= 1'b0;
@@ -2256,15 +2261,15 @@ module ppc604_dcache_vipt #(
 			if (ex_launch)
 				d1a_fast_elig_q <= ex_fast_elig_c;
 			if (wb_flush | hid0_dcfi | mmu_ptw_busy | state[B_MMU_WAIT] | ~msr_dr) begin
-				udtlb_v_q <= 4'd0;
+				udtlb_v_q <= 2'd0;
 			end else if (d1b_valid_q & d1b_op_q.rd & ~d1b_op_q.we & d1b_mmu_valid_q & d1b_mmu_hit_q &
 			             ~d1b_mmu_dsi_q & ~d1b_mmu_align_q & ~d1b_mmu_wimg_q[2] & ~d1b_dabr_hit_q) begin
-				automatic logic [3:0] u_hit_c;
-				for (int k = 0; k < 4; k++)
+				automatic logic [1:0] u_hit_c;
+				for (int k = 0; k < 2; k++)
 					u_hit_c[k] = udtlb_v_q[k] & (udtlb_vpn_q[k] == d1b_op_q.ea[31:12]);
 				if (~(|u_hit_c)) begin
 					udtlb_v_q[udtlb_rr_q] <= 1'b1;
-					udtlb_rr_q            <= udtlb_rr_q + 2'd1;
+					udtlb_rr_q            <= ~udtlb_rr_q;
 				end
 			end
 

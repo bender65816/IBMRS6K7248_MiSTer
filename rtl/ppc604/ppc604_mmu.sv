@@ -9,7 +9,9 @@
 
 `default_nettype none
 
-module ppc604_mmu (
+module ppc604_mmu #(
+	parameter bit USE_PORT_SR_BAT = 1'b1
+) (
 	input  wire         clk,
 	input  wire         reset,
 	output logic        mmu_ready,
@@ -19,8 +21,12 @@ module ppc604_mmu (
 	input  wire         msr_ir,
 	input  wire         msr_dr,
 	input  wire         msr_pr,
-	input  wire  [15:0][31:0] bat,        // [7:0] IBAT0U..3L, [15:8] DBAT0U..3L
-	input  wire  [15:0][31:0] sr,
+	input  wire  [15:0][31:0] bat,        // [7:0] IBAT0U..3L, [15:8] DBAT0U..3L (when USE_PORT_SR_BAT=1)
+	input  wire  [15:0][31:0] sr,         // (when USE_PORT_SR_BAT=1)
+	input  wire         bat_we_i,
+	input  wire         sr_we_i,
+	input  wire  [3:0]  sb_widx_i,
+	input  wire  [31:0] sb_wdata_i,
 	input  wire  [31:0] sdr1,
 	input  wire         tlbie_req,
 	input  wire  [31:0] tlbie_ea,
@@ -180,19 +186,75 @@ module ppc604_mmu (
 	logic                  d1_ext_q;
 	logic                  d1_coll_q;
 
-	// Registered BAT & MSR copies
+	// Registered BAT, SR & MSR copies
 	logic [7:0][31:0]      ibat_q;
 	logic [7:0][31:0]      dbat_q;
 	logic                  msr_ir_q, msr_dr_q, msr_pr_q, ear_en_q;
+	logic                  unused_sb_cfg;
 
 	always_ff @(posedge clk) begin
-		ibat_q   <= bat[7:0];
-		dbat_q   <= bat[15:8];
 		msr_ir_q <= msr_ir;
 		msr_dr_q <= msr_dr;
 		msr_pr_q <= msr_pr;
 		ear_en_q <= ear_enable;
 	end
+
+	generate
+		if (USE_PORT_SR_BAT) begin : g_port_sr_bat
+			assign unused_sb_cfg = &{1'b0, bat_we_i, sr_we_i, sb_widx_i, sb_wdata_i};
+			always_ff @(posedge clk) begin
+				ibat_q <= bat[7:0];
+				dbat_q <= bat[15:8];
+				if (~if_flush) if2_sr_q <= sr[if1_ea[31:28]];
+				if (~d_flush)  d1_sr_q  <= sr[ex_d1_ea[31:28]];
+			end
+		end else begin : g_sb_sr_bat
+			logic [7:0][25:0] bat_u_q; // {BEPI[31:17], BL[12:2]} (reset-free)
+			logic [7:0][1:0]  bat_v_q; // {Vs[1], Vp[0]} (reset to 0)
+			logic [7:0][20:0] bat_l_q; // {BRPN[31:17], WIMG[6:3], PP[1:0]} (reset-free)
+			(* ramstyle = "M10K, no_rw_check" *) logic [31:0] sr_if_ram [0:15];
+			(* ramstyle = "M10K, no_rw_check" *) logic [31:0] sr_d1_ram [0:15];
+			logic [3:0]       sr_if_idx_q, sr_d1_idx_q;
+			wire  [3:0]       sr_if_raddr = if_flush ? sr_if_idx_q : if1_ea[31:28];
+			wire  [3:0]       sr_d1_raddr = d_flush  ? sr_d1_idx_q : ex_d1_ea[31:28];
+
+			assign unused_sb_cfg = &{1'b0, bat, sr, sb_wdata_i[16:13], sb_wdata_i[2]};
+
+			always_comb begin
+				for (int i = 0; i < 4; i++) begin
+					ibat_q[2*i]     = {bat_u_q[i][25:11], 4'd0, bat_u_q[i][10:0], bat_v_q[i]};
+					ibat_q[2*i + 1] = {bat_l_q[i][20:6], 10'd0, bat_l_q[i][5:2], 1'b0, bat_l_q[i][1:0]};
+					dbat_q[2*i]     = {bat_u_q[i + 4][25:11], 4'd0, bat_u_q[i + 4][10:0], bat_v_q[i + 4]};
+					dbat_q[2*i + 1] = {bat_l_q[i + 4][20:6], 10'd0, bat_l_q[i + 4][5:2], 1'b0, bat_l_q[i + 4][1:0]};
+				end
+			end
+
+			always_ff @(posedge clk) begin
+				if (bat_we_i) begin
+					if (sb_widx_i[0])
+						bat_l_q[sb_widx_i[3:1]] <= {sb_wdata_i[31:17], sb_wdata_i[6:3], sb_wdata_i[1:0]};
+					else
+						bat_u_q[sb_widx_i[3:1]] <= {sb_wdata_i[31:17], sb_wdata_i[12:2]};
+				end
+				if (~if_flush) sr_if_idx_q <= if1_ea[31:28];
+				if (~d_flush)  sr_d1_idx_q <= ex_d1_ea[31:28];
+				if (sr_we_i) begin
+					sr_if_ram[sb_widx_i] <= sb_wdata_i;
+					sr_d1_ram[sb_widx_i] <= sb_wdata_i;
+				end
+				if2_sr_q <= sr_if_ram[sr_if_raddr];
+				d1_sr_q  <= sr_d1_ram[sr_d1_raddr];
+			end
+
+			always_ff @(posedge clk) begin
+				if (reset) begin
+					bat_v_q <= '0;
+				end else if (bat_we_i & ~sb_widx_i[0]) begin
+					bat_v_q[sb_widx_i[3:1]] <= sb_wdata_i[1:0];
+				end
+			end
+		end
+	endgenerate
 
 	// Walker state declarations
 	typedef enum logic [2:0] {
@@ -612,11 +674,9 @@ module ppc604_mmu (
 	always_ff @(posedge clk) begin
 		if (~if_flush) begin
 			if2_vpn_q <= if1_ea[31:12];
-			if2_sr_q  <= sr[if1_ea[31:28]];
 		end
 		if (~d_flush) begin
 			d1_vpn_q   <= ex_d1_ea[31:12];
-			d1_sr_q    <= sr[ex_d1_ea[31:28]];
 			d1_store_q <= ex_d1_store;
 			d1_dcbz_q  <= ex_d1_is_dcbz;
 			d1_hint_q  <= ex_d1_is_hint;
@@ -879,6 +939,7 @@ module ppc604_mmu (
 	end
 
 	wire _unused_mmu_ok = &{1'b0,
+		unused_sb_cfg,
 		sdr1[15:9],
 		tlbie_ea[31:18], tlbie_ea[11:0],
 		if1_ea[11:0],
