@@ -668,7 +668,9 @@ wire [59:0] zfine_shared_w = {zfine_g3[59:45], zfine_g2[44:30], zfine_g1[29:15],
 wire [5:0]  tzc_shared_w   = tzc53_fn(zfine_src_w);
 
 // Locally duplicated 2-LUT state FFs for 1-LUT6 Front-to-Back handoff & output D-mux
-(* maxfan = 24 *) logic f_is_s1_add_q;
+// f_s1_fast_add_q latches unconditionally while fstate==F_IDLE, severing req_valid/ex_fpu_cq_fire_raw!
+(* preserve, dont_merge *) logic f_s1_fast_add_q;
+wire                    f_is_s1_add_q = (fstate == F_S1) & f_s1_fast_add_q;
 (* maxfan = 24 *) logic f_is_s2_add_q;
 (* maxfan = 24 *) logic f_is_s2_mul_q;
 logic                   f_is_div_end_q;
@@ -1897,8 +1899,6 @@ end
 
 wire s2_enter_from_s1  = (fstate == F_S1) & ~f_is_s1_add_q & s1_go_s2_w;
 wire s2_enter_from_pre = (fstate == F_PRE_GO2) & ~od_i_q.div & ~od_i_q.rsq;
-wire f_is_s1_add_n     = ((fstate == F_IDLE) & req_valid & in_s1_fast_add) |
-                         (f_is_s1_add_q & ~hand_s1_to_add);
 wire f_is_s2_add_n     = ((s2_enter_from_s1 | s2_enter_from_pre) & ~od_i_q.mul_only) |
                          (f_is_s2_add_q & ~hand_s2_to_add);
 wire f_is_s2_mul_n     = ((s2_enter_from_s1 | s2_enter_from_pre) &  od_i_q.mul_only) |
@@ -1907,11 +1907,29 @@ wire f_is_div_end_n    = ((fstate == F_DIV) & (d_cnt == 5'd0)) |
                          (f_is_div_end_q & ~hand_div_to_norm);
 
 always_ff @(posedge clk) begin
+	if (fstate == F_IDLE)
+		f_s1_fast_add_q <= in_s1_fast_add;
+end
+
+/* synthesis translate_off */
+logic sim_f_is_s1_add_q;
+always_ff @(posedge clk) begin
+	if (reset | flush) begin
+		sim_f_is_s1_add_q <= 1'b0;
+	end else begin
+		sim_f_is_s1_add_q <= ((fstate == F_IDLE) & req_valid & in_s1_fast_add) |
+		                     (sim_f_is_s1_add_q & ~hand_s1_to_add);
+		if (f_is_s1_add_q != sim_f_is_s1_add_q)
+			$fatal(1, "ppc604_fpu_pipe: f_s1_fast_add_q mismatch");
+	end
+end
+/* synthesis translate_on */
+
+always_ff @(posedge clk) begin
 	if (reset | flush) begin
 		fstate          <= F_IDLE;
 		bstate          <= B_IDLE;
 		out_valid_q     <= 1'b0;
-		f_is_s1_add_q   <= 1'b0;
 		f_is_s2_add_q   <= 1'b0;
 		f_is_s2_mul_q   <= 1'b0;
 		f_is_div_end_q  <= 1'b0;
@@ -1924,7 +1942,6 @@ always_ff @(posedge clk) begin
 		fstate          <= fstate_n;
 		bstate          <= bstate_n;
 		out_valid_q     <= out_valid_n;
-		f_is_s1_add_q   <= f_is_s1_add_n;
 		f_is_s2_add_q   <= f_is_s2_add_n;
 		f_is_s2_mul_q   <= f_is_s2_mul_n;
 		f_is_div_end_q  <= f_is_div_end_n;

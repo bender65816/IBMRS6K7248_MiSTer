@@ -467,8 +467,8 @@ module ppc604_dcache_vipt #(
 	logic                  d2_cross_dw_q;
 
 	// Resolved D2 buffers for multi-cycle operations (refill / uncached / pass-2)
-	(* maxfan = 16 *) logic d2_resolved_q;
-	(* dont_merge, maxfan = 4 *) logic [7:0] d2_resolved_b_q;
+	(* preserve, dont_merge *) logic       d2_resolved_q;
+	(* preserve, dont_merge *) logic [3:0] d2_resolved_hw_q;
 	logic [63:0]           d2_resolved_dw_q;
 	logic [63:0]           d2_pass0_dw_q;    // Pass-0 pre-rotated load bytes
 
@@ -984,7 +984,7 @@ module ppc604_dcache_vipt #(
 		// Registered d2_sb_sel_slot_q / d2_sb_any_byte_q -> 1-LUT6 4:1 data mux (L1) -> 1-LUT6 merge (L2)!
 		d2_sb_any_byte = d2_sb_any_byte_q;
 		for (int b = 0; b < 8; b++) begin
-			d2_cache_dw[8*b +: 8]  = d2_resolved_b_q[b] ? d2_resolved_dw_q[8*b +: 8] : d2_hit_way_dw_q[8*b +: 8];
+			d2_cache_dw[8*b +: 8]  = d2_resolved_hw_q[b >> 1] ? d2_resolved_dw_q[8*b +: 8] : d2_hit_way_dw_q[8*b +: 8];
 			d2_sb_mux_dw[8*b +: 8] = sb_data_q[d2_sb_sel_slot_q[b]][8*b +: 8];
 			d2_merged_dw[8*b +: 8] = d2_sb_any_byte_q[b] ? d2_sb_mux_dw[8*b +: 8] : d2_cache_dw[8*b +: 8];
 		end
@@ -1388,9 +1388,21 @@ module ppc604_dcache_vipt #(
 		state[B_COP_INV];
 	wire fsm_resolved_nxt_c =
 		~(state[B_D1_RELAUNCH] & d2_valid_q) & (d2_resolved_q | fsm_res_vic_c | fsm_res_syn_c | fsm_res_act_c);
-	wire d2_resolved_next_c = ~wb_flush & (state[B_IDLE]
-	                          ? (d2_valid_q & d2_resolved_q & ~d2_oth_res_lve_c & ~d2_st_res_lve_c)
-	                          : fsm_resolved_nxt_c);
+	wire d2_res_idle_keep_c = d2_valid_q & ~d2_oth_res_lve_c & ~d2_st_res_lve_c;
+	(* keep *) wire d2_resolved_next_cam_lc = ~wb_flush & (state[B_IDLE]
+	                                          ? (d2_resolved_q & d2_res_idle_keep_c)
+	                                          : fsm_resolved_nxt_c);
+	(* keep *) wire [3:0] d2_res_hw_nxt_cam_lc;
+	genvar gh;
+	generate
+		for (gh = 0; gh < 4; gh++) begin : g_d2_res_hw
+			wire hw_fsm_nxt = ~(state[B_D1_RELAUNCH] & d2_valid_q) &
+			                  (d2_resolved_hw_q[gh] | fsm_res_vic_c | fsm_res_syn_c | fsm_res_act_c);
+			assign d2_res_hw_nxt_cam_lc[gh] = ~wb_flush & (state[B_IDLE]
+			                                  ? (d2_resolved_hw_q[gh] & d2_res_idle_keep_c)
+			                                  : hw_fsm_nxt);
+		end
+	endgenerate
 
 	logic [31:0]           rel_ea_comb;
 	logic                  rel_we_comb;
@@ -2439,7 +2451,7 @@ module ppc604_dcache_vipt #(
 			d2_exc_valid_q      <= 1'b0;
 			d2_exc_align_q      <= 1'b0;
 			d2_resolved_q       <= 1'b0;
-			d2_resolved_b_q     <= 8'h00;
+			d2_resolved_hw_q    <= 4'h0;
 			sb_valid_q          <= 2'b00;
 			sb_comm_q           <= 2'b00;
 			sb_slot_bg_ok_q     <= 2'b00;
@@ -2484,9 +2496,9 @@ module ppc604_dcache_vipt #(
 			if (hid0_dcfi)
 				dcfi_pend_q <= 1'b1;
 
-			// Single-LUT6 final register for d2_resolved_q + per-byte co-located d2_resolved_b_q[7:0]
-			d2_resolved_q   <= d2_resolved_next_c;
-			d2_resolved_b_q <= {8{d2_resolved_next_c}};
+			// Dedicated 1-to-1 (* keep *) *_cam_lc LUT4 per FF forces 100% 0.000 ns combout -> |d (ZERO |asdata!)
+			d2_resolved_q    <= d2_resolved_next_cam_lc;
+			d2_resolved_hw_q <= d2_res_hw_nxt_cam_lc;
 
 			// Standalone 2-LUT6 beat counter
 			if (state[B_WB_RD]) begin

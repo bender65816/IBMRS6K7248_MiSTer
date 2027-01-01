@@ -643,11 +643,11 @@ module ppc604_if_vipt
 	genvar gk_ub;
 	generate
 		for (gk_ub = 0; gk_ub < UBTB_N; gk_ub++) begin : g_if1_ubtb_m
-			(* keep *) wire eq0 = (ubtb_pc_q[gk_ub][2:0]  == pc_f[4:2]);
-			(* keep *) wire eq1 = (ubtb_pc_q[gk_ub][5:3]  == pc_f[7:5]);
-			(* keep *) wire eq2 = (ubtb_pc_q[gk_ub][8:6]  == pc_f[10:8]);
-			(* keep *) wire eq3 = (ubtb_pc_q[gk_ub][11:9] == pc_f[13:11]);
-			(* keep *) wire hit = ubtb_v_q[gk_ub] & eq0 & eq1 & eq2 & eq3;
+			wire eq0 = (ubtb_pc_q[gk_ub][2:0]  == pc_f[4:2]);
+			wire eq1 = (ubtb_pc_q[gk_ub][5:3]  == pc_f[7:5]);
+			wire eq2 = (ubtb_pc_q[gk_ub][8:6]  == pc_f[10:8]);
+			wire eq3 = (ubtb_pc_q[gk_ub][11:9] == pc_f[13:11]);
+			wire hit = ubtb_v_q[gk_ub] & eq0 & eq1 & eq2 & eq3;
 			assign if1_ubtb_m[gk_ub] = hit;
 		end
 	endgenerate
