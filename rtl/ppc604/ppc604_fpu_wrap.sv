@@ -42,7 +42,8 @@ module ppc604_fpu_pipe
 	output logic        fi_out,
 	output logic        fprf_we_out,
 	output logic [4:0]  fprf_out,
-	output logic        cmp_out
+	output logic        cmp_out,
+	output logic        early_rnd_done_o
 );
 
 import DSPPC604_pkg::*;
@@ -1904,9 +1905,11 @@ assign fex         = out_fex;
 assign set_out     = p_unpack_set12(out_set12);
 assign fr_out      = out_fr;
 assign fi_out      = out_fi;
-assign fprf_we_out = out_fprf_we;
-assign fprf_out    = out_fprf;
-assign cmp_out     = out_cmp;
+assign fprf_we_out      = out_fprf_we;
+assign fprf_out         = out_fprf;
+assign cmp_out          = out_cmp;
+assign early_rnd_done_o = b_is_rnd_fast_q |
+                          (b_is_idle_q & (((fstate == F_S1) & od_w.simple) | ((fstate == F_OUT_WAIT) & f_sp_result_we)));
 
 endmodule
 
@@ -1968,6 +1971,9 @@ module ppc604_fpu_wrap
 	output logic [3:0]  cq_pop_cr_out,
 	output logic        cq_pop_fex,
 	output logic [31:0] cq_fpr_busy,
+	output logic [31:0] cq_fpr_raw_busy,
+	output logic        cq_pipe_byp_valid,
+	output logic [4:0]  cq_pipe_byp_frd,
 	output logic [3:0]  cq_count,
 	output logic        cq_full,
 	output logic        cq_empty,
@@ -2023,6 +2029,7 @@ logic        pipe_fi_out;
 logic        pipe_fprf_we_out;
 logic [4:0]  pipe_fprf_out;
 logic        pipe_cmp_out;
+logic        pipe_early_rnd_done;
 wire  [3:0]  _unused_pipe_cr = pipe_cr_out;
 
 // 3-bit in-flight direct/CQ route tag FIFO + 3-slot Reservation-Station CQ ring (+ 1 registered cq_pop_* stage = 4 CQ slots)
@@ -2111,9 +2118,10 @@ ppc604_fpu_pipe u_fpu_pipe (
 	.set_out     (pipe_set_out),
 	.fr_out      (pipe_fr_out),
 	.fi_out      (pipe_fi_out),
-	.fprf_we_out (pipe_fprf_we_out),
-	.fprf_out    (pipe_fprf_out),
-	.cmp_out     (pipe_cmp_out)
+	.fprf_we_out      (pipe_fprf_we_out),
+	.fprf_out         (pipe_fprf_out),
+	.cmp_out          (pipe_cmp_out),
+	.early_rnd_done_o (pipe_early_rnd_done)
 );
 
 // Direct response outputs (registered inside u_fpu_pipe)
@@ -2219,18 +2227,33 @@ wire        cq_base_vx        = cq_fwd_fpscr ? cq_pop_fpscr_out[29] : arch_vx;
 wire [31:0] cq_h_fpscr_merged = merge_cq_fpscr(cq_base_f, cq_base_vx, cq_hm.fpscr_wr, cq_hr);
 wire [3:0]  cq_h_cr_merged    = cq_hr.is_cmp ? cq_hr.fprf[3:0] : cq_h_fpscr_merged[31:28];
 
-always_comb begin
-	cq_fpr_busy = 32'd0;
-	if (cq_alloc_v[0] & cq_m0.frd_wr) cq_fpr_busy[cq_m0.frd] = 1'b1;
-	if (cq_alloc_v[1] & cq_m1.frd_wr) cq_fpr_busy[cq_m1.frd] = 1'b1;
-	if (cq_alloc_v[2] & cq_m2.frd_wr) cq_fpr_busy[cq_m2.frd] = 1'b1;
-	if (cq_pop_valid & cq_pop_frd_we)
-		cq_fpr_busy[cq_pop_frd] = 1'b1;
-end
-
 wire pipe_done_fire = pipe_resp_valid & pipe_resp_ready & (im_cnt != 2'd0);
 wire cq_commit_load = cq_do_pop | cq_bypass;
 wire cq_retire_fire = cq_pop_valid & cq_pop_ready;
+wire cq_early_byp_w = pipe_early_rnd_done & ~pipe_resp_valid & im_head_is_cq & cq_r_empty_q & cq_pop_free;
+wire cq_head_fwd_w  = cq_commit_load | cq_early_byp_w;
+
+always_comb begin
+	cq_fpr_busy     = 32'd0;
+	cq_fpr_raw_busy = 32'd0;
+	if (cq_alloc_v[0] & cq_m0.frd_wr) begin
+		cq_fpr_busy[cq_m0.frd] = 1'b1;
+		if (~(cq_head_fwd_w & (cq_head == 2'd0)))
+			cq_fpr_raw_busy[cq_m0.frd] = 1'b1;
+	end
+	if (cq_alloc_v[1] & cq_m1.frd_wr) begin
+		cq_fpr_busy[cq_m1.frd] = 1'b1;
+		if (~(cq_head_fwd_w & (cq_head == 2'd1)))
+			cq_fpr_raw_busy[cq_m1.frd] = 1'b1;
+	end
+	if (cq_alloc_v[2] & cq_m2.frd_wr) begin
+		cq_fpr_busy[cq_m2.frd] = 1'b1;
+		if (~(cq_head_fwd_w & (cq_head == 2'd2)))
+			cq_fpr_raw_busy[cq_m2.frd] = 1'b1;
+	end
+	if (cq_pop_valid & cq_pop_frd_we)
+		cq_fpr_busy[cq_pop_frd] = 1'b1;
+end
 
 // Reset-free scalar CQ ring & commit payload registers (0 M10Ks, 0 MLABs; cq_pop_free keeps pipe cones off 155-FF ENA)
 always_ff @(posedge clk) begin
@@ -2255,10 +2278,13 @@ always_ff @(posedge clk) begin
 		cq_pop_cr_out    <= cq_h_cr_merged;
 		cq_pop_fex       <= cq_h_fpscr_merged[30];
 	end
+	if (cq_early_byp_w)
+		cq_pipe_byp_frd <= cq_hm.frd;
 end
 
 // Control pointers, valid masks, and counters
 always_ff @(posedge clk) begin
+	cq_pipe_byp_valid <= cq_early_byp_w & cq_hm.frd_wr & ~(reset | flush);
 	if (req_fire) begin
 		im_is_cq_v[im_tail] <= req_cq_push;
 		im_tail             <= inc_mod3(im_tail);
@@ -2323,8 +2349,9 @@ always_ff @(posedge clk) begin
 		cq_ring_cnt  <= 2'd0;
 		cq_r_cnt     <= 2'd0;
 		cq_r_empty_q <= 1'b1;
-		cq_total_cnt <= 4'd0;
-		cq_pop_valid <= 1'b0;
+		cq_total_cnt      <= 4'd0;
+		cq_pop_valid      <= 1'b0;
+		cq_pipe_byp_valid <= 1'b0;
 	end
 end
 

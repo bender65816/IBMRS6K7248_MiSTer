@@ -475,6 +475,10 @@ DSPPC604_div u_ref_div (
 );
 
 // ---- FPU Wrapper vs DSPPC604_fpu + DSPPC604_fpscr + lfs/stfs ----
+logic [31:0] dut_cq_fpr_raw_busy_unused;
+logic        dut_cq_pipe_byp_v_unused;
+logic [4:0]  dut_cq_pipe_byp_frd_unused;
+
 ppc604_fpu_wrap u_dut_fpu (
 	.clk              (clk),
 	.reset            (reset),
@@ -524,6 +528,9 @@ ppc604_fpu_wrap u_dut_fpu (
 	.cq_pop_cr_out    (cq_pop_cr_out),
 	.cq_pop_fex       (cq_pop_fex),
 	.cq_fpr_busy      (cq_fpr_busy),
+	.cq_fpr_raw_busy  (dut_cq_fpr_raw_busy_unused),
+	.cq_pipe_byp_valid(dut_cq_pipe_byp_v_unused),
+	.cq_pipe_byp_frd  (dut_cq_pipe_byp_frd_unused),
 	.cq_count         (cq_count),
 	.cq_full          (cq_full),
 	.cq_empty         (cq_empty),

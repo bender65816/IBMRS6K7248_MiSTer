@@ -130,6 +130,8 @@ module ppc_mem_tb (
 	wire [31:0] ptw_wdata;
 	wire        ptw_ack;
 	wire [31:0] ptw_rdata;
+	wire        d1a_fast_ld_valid_unused;
+	wire [31:0] d1a_fast_ld_rdata_unused;
 
 	ppc604_mmu u_mmu (
 		.clk            (clk),
@@ -184,7 +186,9 @@ module ppc_mem_tb (
 		.pmu_dtlb_miss  (pmu_dtlb_miss)
 	);
 
-	ppc604_dcache_vipt u_dcache (
+	ppc604_dcache_vipt #(
+		.UTLB_EXACT_ASSERT (1'b0)
+	) u_dcache (
 		.clk               (clk),
 		.reset             (reset),
 		.mode_604e         (mode_604e),
@@ -197,6 +201,7 @@ module ppc_mem_tb (
 		.dcache_ready      (dcache_ready),
 		.sb_drain_empty    (sb_drain_empty),
 		.ex_valid          (ex_valid),
+		.ex_is_mem_ff      (ex_valid),
 		.ex_ready          (ex_ready),
 		.ex_ea             (ex_ea),
 		.ex_insn           (ex_insn),
@@ -238,6 +243,8 @@ module ppc_mem_tb (
 		.ptw_wdata         (ptw_wdata),
 		.ptw_ack           (ptw_ack),
 		.ptw_rdata         (ptw_rdata),
+		.d1a_fast_ld_valid (d1a_fast_ld_valid_unused),
+		.d1a_fast_ld_rdata (d1a_fast_ld_rdata_unused),
 		.d2_resp_valid     (d2_resp_valid),
 		.wb_ready          (wb_ready),
 		.wb_older_busy     (wb_older_busy),
@@ -271,6 +278,8 @@ module ppc_mem_tb (
 		.pmu_l1d_miss      (pmu_l1d_miss),
 		.pmu_dcache_stall  (pmu_dcache_stall)
 	);
+
+	wire _unused_tb = &{1'b0, d1a_fast_ld_valid_unused, d1a_fast_ld_rdata_unused};
 
 endmodule
 

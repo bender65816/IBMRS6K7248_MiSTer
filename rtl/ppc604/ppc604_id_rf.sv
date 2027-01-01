@@ -253,8 +253,12 @@ module ppc604_id_rf
 	logic [31:0] gpr_even_qb, gpr_odd_qb;
 	logic [31:0] gpr_even_qc, gpr_odd_qc;
 
-	// WB dual-write parity serialization state
+	// WB dual-write parity serialization state (AUTO_SCOREBOARD=1) & 0-stall deferred bank buffer (AUTO_SCOREBOARD=0)
 	logic        wb_parity_phase;
+	logic        def_v_q;
+	logic [5:0]  def_rd_q;
+	logic [31:0] def_val_q;
+	logic        rdw_def_a, rdw_def_b, rdw_def_c;
 	logic        even_we, odd_we;
 	logic [4:0]  even_waddr, odd_waddr;
 	logic [31:0] even_wdata, odd_wdata;
@@ -522,12 +526,21 @@ module ppc604_id_rf
 	                      (wb_in.gpr_rd0[0] == wb_in.gpr_rd1[0]) &
 	                      (wb_in.gpr_rd0[5:1] != wb_in.gpr_rd1[5:1]);
 
-	// Stall WB for 1 cycle on cycle 0 of a same-parity dual write; release on cycle 1
-	assign wb_gpr_stall = wb_same_parity & ~wb_parity_phase;
+	// AUTO_SCOREBOARD=1: stall WB for 1 cycle on same-parity dual write; AUTO_SCOREBOARD=0: 0-stall deferred bank buffer!
+	assign wb_gpr_stall = AUTO_SCOREBOARD ? (wb_same_parity & ~wb_parity_phase) : 1'b0;
 
 	always_ff @(posedge clk) begin
-		if (reset) wb_parity_phase <= 1'b0;
-		else       wb_parity_phase <= wb_gpr_stall;
+		if (reset) begin
+			wb_parity_phase <= 1'b0;
+			def_v_q         <= 1'b0;
+		end else begin
+			wb_parity_phase <= wb_gpr_stall;
+			def_v_q         <= ~AUTO_SCOREBOARD & wb_same_parity;
+		end
+		if (~AUTO_SCOREBOARD & wb_same_parity) begin
+			def_rd_q  <= wb_in.gpr_rd1;
+			def_val_q <= wb_in.gpr_wdata1;
+		end
 	end
 
 	always_comb begin
@@ -538,7 +551,7 @@ module ppc604_id_rf
 		odd_waddr  = wb_in.gpr_rd0[5:1];
 		odd_wdata  = wb_in.gpr_wdata0;
 
-		if (wb_parity_phase) begin
+		if (AUTO_SCOREBOARD && wb_parity_phase) begin
 			// Cycle 1 of same-parity dual write: commit secondary port w1
 			if (~wb_in.gpr_rd1[0]) begin
 				even_we    = wb_w1_v;
@@ -550,6 +563,18 @@ module ppc604_id_rf
 				odd_wdata = wb_in.gpr_wdata1;
 			end
 		end else begin
+			// Drain deferred secondary write (opposite bank from any concurrent wb_in write, guaranteed by core!)
+			if (!AUTO_SCOREBOARD && def_v_q) begin
+				if (~def_rd_q[0]) begin
+					even_we    = 1'b1;
+					even_waddr = def_rd_q[5:1];
+					even_wdata = def_val_q;
+				end else begin
+					odd_we    = 1'b1;
+					odd_waddr = def_rd_q[5:1];
+					odd_wdata = def_val_q;
+				end
+			end
 			// Normal single write, opposite-parity dual write (0 stall), or cycle 0 of same-parity
 			if (wb_w0_v) begin
 				if (~wb_in.gpr_rd0[0]) begin
@@ -579,9 +604,12 @@ module ppc604_id_rf
 	// GPR M10K read addresses launched from seq_skid / fast ID indices (<= 2 LUTs)
 	wire [5:0] id_rb_fast   = (id_insn[31:26] == 6'd20) ? {1'b0, id_insn[20:16]} : {1'b0, id_insn[15:11]};
 	wire [5:0] skid_rb_fast = (seq_skid_insn[31:26] == 6'd20) ? {1'b0, seq_skid_insn[20:16]} : {1'b0, seq_skid_insn[15:11]};
-	wire [4:0] gpr_raddr_a  = seq_skid_valid ? seq_skid_uop_q.ra[5:1] : id_fast_ra[5:1];
-	wire [4:0] gpr_raddr_b  = seq_skid_valid ? skid_rb_fast[5:1]      : id_rb_fast[5:1];
-	wire [4:0] gpr_raddr_c  = seq_skid_valid ? seq_skid_uop_q.rc[5:1] : id_fast_rc[5:1];
+	wire [5:0] gpr_ridx_a_w = seq_skid_valid ? seq_skid_uop_q.ra : id_fast_ra;
+	wire [5:0] gpr_ridx_b_w = seq_skid_valid ? skid_rb_fast      : id_rb_fast;
+	wire [5:0] gpr_ridx_c_w = seq_skid_valid ? seq_skid_uop_q.rc : id_fast_rc;
+	wire [4:0] gpr_raddr_a  = gpr_ridx_a_w[5:1];
+	wire [4:0] gpr_raddr_b  = gpr_ridx_b_w[5:1];
+	wire [4:0] gpr_raddr_c  = gpr_ridx_c_w[5:1];
 
 	// 100% Reset-Free 6-M10K Even/Odd Banked GPR File
 	always_ff @(posedge clk) begin
@@ -604,7 +632,7 @@ module ppc604_id_rf
 		end
 	end
 
-	// Same-edge RDW collision tracking for GPR M10Ks
+	// Same-edge RDW collision tracking for GPR M10Ks & deferred secondary bank write
 	always_ff @(posedge clk) begin
 		rdw_even_a    <= even_we & (even_waddr == gpr_raddr_a) & ~reset;
 		rdw_even_b    <= even_we & (even_waddr == gpr_raddr_b) & ~reset;
@@ -612,6 +640,9 @@ module ppc604_id_rf
 		rdw_odd_a     <= odd_we  & (odd_waddr  == gpr_raddr_a) & ~reset;
 		rdw_odd_b     <= odd_we  & (odd_waddr  == gpr_raddr_b) & ~reset;
 		rdw_odd_c     <= odd_we  & (odd_waddr  == gpr_raddr_c) & ~reset;
+		rdw_def_a     <= ~AUTO_SCOREBOARD & wb_same_parity & (wb_in.gpr_rd1 == gpr_ridx_a_w) & ~reset;
+		rdw_def_b     <= ~AUTO_SCOREBOARD & wb_same_parity & (wb_in.gpr_rd1 == gpr_ridx_b_w) & ~reset;
+		rdw_def_c     <= ~AUTO_SCOREBOARD & wb_same_parity & (wb_in.gpr_rd1 == gpr_ridx_c_w) & ~reset;
 		rdw_even_data <= even_wdata;
 		rdw_odd_data  <= odd_wdata;
 	end
@@ -640,12 +671,15 @@ module ppc604_id_rf
 		rdw_fpr_data <= wb_in.fpr_wdata;
 	end
 
-	// RF Stage: Even/Odd Select + RDW + Live WB Write-Through Bypass
-	wire [31:0] ram_gpr_a = rf_ra_odd_q ? (rdw_odd_a ? rdw_odd_data : gpr_odd_qa) :
+	// RF Stage: Even/Odd Select + RDW + Deferred-Write RDW + Live WB Write-Through Bypass
+	wire [31:0] ram_gpr_a = (!AUTO_SCOREBOARD && rdw_def_a) ? def_val_q :
+	                        rf_ra_odd_q ? (rdw_odd_a ? rdw_odd_data : gpr_odd_qa) :
 	                                      (rdw_even_a ? rdw_even_data : gpr_even_qa);
-	wire [31:0] ram_gpr_b = rf_rb_odd_q ? (rdw_odd_b ? rdw_odd_data : gpr_odd_qb) :
+	wire [31:0] ram_gpr_b = (!AUTO_SCOREBOARD && rdw_def_b) ? def_val_q :
+	                        rf_rb_odd_q ? (rdw_odd_b ? rdw_odd_data : gpr_odd_qb) :
 	                                      (rdw_even_b ? rdw_even_data : gpr_even_qb);
-	wire [31:0] ram_gpr_c = rf_rc_odd_q ? (rdw_odd_c ? rdw_odd_data : gpr_odd_qc) :
+	wire [31:0] ram_gpr_c = (!AUTO_SCOREBOARD && rdw_def_c) ? def_val_q :
+	                        rf_rc_odd_q ? (rdw_odd_c ? rdw_odd_data : gpr_odd_qc) :
 	                                      (rdw_even_c ? rdw_even_data : gpr_even_qc);
 
 	wire [31:0] base_gpr_a = rf_held ? rf_held_a : ram_gpr_a;
@@ -670,25 +704,36 @@ module ppc604_id_rf
 	wire [31:0] rf_gpr_b = wb_hd_b1 ? wb_in.gpr_wdata1 : (wb_hd_b0 ? wb_in.gpr_wdata0 : base_gpr_b);
 	wire [31:0] rf_gpr_c = wb_hd_c1 ? wb_in.gpr_wdata1 : (wb_hd_c0 ? wb_in.gpr_wdata0 : base_gpr_c);
 
-	// EX boundary WB bypass: explicit 2-LUT comparator + 5-input final mux (3 LUTs total from wb_in)
-	(* keep = 1 *) wire wb_ex_a1 = (wb_in.valid & wb_in.gpr_we1 & rf_wb_ex_ra_en_q & (wb_in.gpr_rd1[5] == rf_wb_ex_ra_q[5])) &
-	                               (wb_in.gpr_rd1[4:2] == rf_wb_ex_ra_q[4:2]) & (wb_in.gpr_rd1[1:0] == rf_wb_ex_ra_q[1:0]);
-	(* keep = 1 *) wire wb_ex_a0 = (wb_in.valid & wb_in.gpr_we0 & rf_wb_ex_ra_en_q & (wb_in.gpr_rd0[5] == rf_wb_ex_ra_q[5])) &
-	                               (wb_in.gpr_rd0[4:2] == rf_wb_ex_ra_q[4:2]) & (wb_in.gpr_rd0[1:0] == rf_wb_ex_ra_q[1:0]);
-	(* keep = 1 *) wire wb_ex_b1 = (wb_in.valid & wb_in.gpr_we1 & rf_wb_ex_rb_en_q & (wb_in.gpr_rd1[5] == rf_wb_ex_rb_q[5])) &
-	                               (wb_in.gpr_rd1[4:2] == rf_wb_ex_rb_q[4:2]) & (wb_in.gpr_rd1[1:0] == rf_wb_ex_rb_q[1:0]);
-	(* keep = 1 *) wire wb_ex_b0 = (wb_in.valid & wb_in.gpr_we0 & rf_wb_ex_rb_en_q & (wb_in.gpr_rd0[5] == rf_wb_ex_rb_q[5])) &
-	                               (wb_in.gpr_rd0[4:2] == rf_wb_ex_rb_q[4:2]) & (wb_in.gpr_rd0[1:0] == rf_wb_ex_rb_q[1:0]);
-	(* keep = 1 *) wire wb_ex_c1 = (wb_in.valid & wb_in.gpr_we1 & (wb_in.gpr_rd1[5:4] == rf_wb_ex_rc_q[5:4])) &
-	                               (wb_in.gpr_rd1[3:1] == rf_wb_ex_rc_q[3:1]) & (wb_in.gpr_rd1[0] == rf_wb_ex_rc_q[0]);
-	(* keep = 1 *) wire wb_ex_c0 = (wb_in.valid & wb_in.gpr_we0 & (wb_in.gpr_rd0[5:4] == rf_wb_ex_rc_q[5:4])) &
-	                               (wb_in.gpr_rd0[3:1] == rf_wb_ex_rc_q[3:1]) & (wb_in.gpr_rd0[0] == rf_wb_ex_rc_q[0]);
-
 	wire [31:0] raw_ex_op_a  = rf_uop_q.ra_rd ? base_gpr_a : 32'd0;
 	wire [31:0] raw_ex_op_b  = rf_uop_q.b_imm ? rf_uop_q.imm : base_gpr_b;
-	wire [31:0] ex_op_a_next = wb_ex_a1 ? wb_in.gpr_wdata1 : (wb_ex_a0 ? wb_in.gpr_wdata0 : raw_ex_op_a);
-	wire [31:0] ex_op_b_next = wb_ex_b1 ? wb_in.gpr_wdata1 : (wb_ex_b0 ? wb_in.gpr_wdata0 : raw_ex_op_b);
-	wire [31:0] ex_op_c_next = wb_ex_c1 ? wb_in.gpr_wdata1 : (wb_ex_c0 ? wb_in.gpr_wdata0 : base_gpr_c);
+	logic [31:0] ex_op_a_next, ex_op_b_next, ex_op_c_next, rf_cr_sel_out;
+	generate
+		if (AUTO_SCOREBOARD) begin : gen_auto_ex_byp
+			// EX boundary WB bypass: explicit 2-LUT comparator + 5-input final mux (3 LUTs total from wb_in)
+			(* keep = 1 *) wire wb_ex_a1 = (wb_in.valid & wb_in.gpr_we1 & rf_wb_ex_ra_en_q & (wb_in.gpr_rd1[5] == rf_wb_ex_ra_q[5])) &
+			                               (wb_in.gpr_rd1[4:2] == rf_wb_ex_ra_q[4:2]) & (wb_in.gpr_rd1[1:0] == rf_wb_ex_ra_q[1:0]);
+			(* keep = 1 *) wire wb_ex_a0 = (wb_in.valid & wb_in.gpr_we0 & rf_wb_ex_ra_en_q & (wb_in.gpr_rd0[5] == rf_wb_ex_ra_q[5])) &
+			                               (wb_in.gpr_rd0[4:2] == rf_wb_ex_ra_q[4:2]) & (wb_in.gpr_rd0[1:0] == rf_wb_ex_ra_q[1:0]);
+			(* keep = 1 *) wire wb_ex_b1 = (wb_in.valid & wb_in.gpr_we1 & rf_wb_ex_rb_en_q & (wb_in.gpr_rd1[5] == rf_wb_ex_rb_q[5])) &
+			                               (wb_in.gpr_rd1[4:2] == rf_wb_ex_rb_q[4:2]) & (wb_in.gpr_rd1[1:0] == rf_wb_ex_rb_q[1:0]);
+			(* keep = 1 *) wire wb_ex_b0 = (wb_in.valid & wb_in.gpr_we0 & rf_wb_ex_rb_en_q & (wb_in.gpr_rd0[5] == rf_wb_ex_rb_q[5])) &
+			                               (wb_in.gpr_rd0[4:2] == rf_wb_ex_rb_q[4:2]) & (wb_in.gpr_rd0[1:0] == rf_wb_ex_rb_q[1:0]);
+			(* keep = 1 *) wire wb_ex_c1 = (wb_in.valid & wb_in.gpr_we1 & (wb_in.gpr_rd1[5:4] == rf_wb_ex_rc_q[5:4])) &
+			                               (wb_in.gpr_rd1[3:1] == rf_wb_ex_rc_q[3:1]) & (wb_in.gpr_rd1[0] == rf_wb_ex_rc_q[0]);
+			(* keep = 1 *) wire wb_ex_c0 = (wb_in.valid & wb_in.gpr_we0 & (wb_in.gpr_rd0[5:4] == rf_wb_ex_rc_q[5:4])) &
+			                               (wb_in.gpr_rd0[3:1] == rf_wb_ex_rc_q[3:1]) & (wb_in.gpr_rd0[0] == rf_wb_ex_rc_q[0]);
+			wire [4:0]  rf_cr_bi_g = rf_pkt.cf ? rf_pkt.cf_bi : rf_insn[20:16];
+			assign ex_op_a_next  = wb_ex_a1 ? wb_in.gpr_wdata1 : (wb_ex_a0 ? wb_in.gpr_wdata0 : raw_ex_op_a);
+			assign ex_op_b_next  = wb_ex_b1 ? wb_in.gpr_wdata1 : (wb_ex_b0 ? wb_in.gpr_wdata0 : raw_ex_op_b);
+			assign ex_op_c_next  = wb_ex_c1 ? wb_in.gpr_wdata1 : (wb_ex_c0 ? wb_in.gpr_wdata0 : base_gpr_c);
+			assign rf_cr_sel_out = 32'h8000_0000 >> rf_cr_bi_g;
+		end else begin : gen_no_auto_ex_byp
+			assign ex_op_a_next  = 32'd0;
+			assign ex_op_b_next  = 32'd0;
+			assign ex_op_c_next  = 32'd0;
+			assign rf_cr_sel_out = 32'd0;
+		end
+	endgenerate
 
 	wire [31:0] rf_mask_val = rf_held ? rf_held_mask : mask_rom_q;
 
@@ -1088,10 +1133,6 @@ module ppc604_id_rf
 	assign id_slot_free = ~id_valid | id_leave;
 	wire   id_ce        = id_slot_free;
 
-	// Compute cr_select once at RF -> EX instead of carrying 96 FFs across ID / skid / RF
-	wire [4:0]  rf_cr_bi      = rf_pkt.cf ? rf_pkt.cf_bi : rf_insn[20:16];
-	wire [31:0] rf_cr_sel_out = 32'h8000_0000 >> rf_cr_bi;
-
 	// Packed 3x64b EX-output operand snoop when AUTO_SCOREBOARD == 0 (saves 160 FFs & keeps held ex_pkt_q coherent with wb_in!)
 	generate
 		if (!AUTO_SCOREBOARD) begin : gen_ex_pack_snoop
@@ -1104,33 +1145,33 @@ module ppc604_id_rf
 			wire [4:0]  ex_h_fra = ex_pkt_q.insn[20:16];
 			wire [4:0]  ex_h_frc = ex_pkt_q.insn[10:6];
 
-			(* keep = 1 *) wire p_fa_fp = ex_slot_free
+			wire p_fa_fp = ex_slot_free
 				? (rf_uop_q.fra_rd     & ex_w_fp & (wb_in.fpr_rd  == rf_wb_fra_q))
 				: (ex_pkt_q.dec.fra_rd & ex_w_fp & (wb_in.fpr_rd  == ex_h_fra));
-			(* keep = 1 *) wire p_fa_a1 = ex_slot_free
+			wire p_fa_a1 = ex_slot_free
 				? (rf_uop_q.ra_rd      & ex_w_g1 & (wb_in.gpr_rd1 == rf_wb_ex_ra_q))
 				: (ex_pkt_q.dec.ra_rd  & ex_w_g1 & (wb_in.gpr_rd1 == ex_pkt_q.dec.ra));
-			(* keep = 1 *) wire p_fa_a0 = ex_slot_free
+			wire p_fa_a0 = ex_slot_free
 				? (rf_uop_q.ra_rd      & ex_w_g0 & (wb_in.gpr_rd0 == rf_wb_ex_ra_q))
 				: (ex_pkt_q.dec.ra_rd  & ex_w_g0 & (wb_in.gpr_rd0 == ex_pkt_q.dec.ra));
-			(* keep = 1 *) wire p_fa_b1 = ex_slot_free
+			wire p_fa_b1 = ex_slot_free
 				? (rf_use_b            & ex_w_g1 & (wb_in.gpr_rd1 == rf_wb_ex_rb_q))
 				: (ex_use_b            & ex_w_g1 & (wb_in.gpr_rd1 == ex_h_rb));
-			(* keep = 1 *) wire p_fa_b0 = ex_slot_free
+			wire p_fa_b0 = ex_slot_free
 				? (rf_use_b            & ex_w_g0 & (wb_in.gpr_rd0 == rf_wb_ex_rb_q))
 				: (ex_use_b            & ex_w_g0 & (wb_in.gpr_rd0 == ex_h_rb));
 
-			(* keep = 1 *) wire p_fb_fp = ex_slot_free
+			wire p_fb_fp = ex_slot_free
 				? (rf_uop_q.frb_rd     & ex_w_fp & (wb_in.fpr_rd  == rf_wb_frb_q))
 				: (ex_pkt_q.dec.frb_rd & ex_w_fp & (wb_in.fpr_rd  == ex_pkt_q.dec.frb));
-			(* keep = 1 *) wire p_fb_c1 = ex_slot_free
+			wire p_fb_c1 = ex_slot_free
 				? (rf_uop_q.rc_rd      & ex_w_g1 & (wb_in.gpr_rd1 == rf_wb_ex_rc_q))
 				: (ex_pkt_q.dec.rc_rd  & ex_w_g1 & (wb_in.gpr_rd1 == ex_pkt_q.dec.rc));
-			(* keep = 1 *) wire p_fb_c0 = ex_slot_free
+			wire p_fb_c0 = ex_slot_free
 				? (rf_uop_q.rc_rd      & ex_w_g0 & (wb_in.gpr_rd0 == rf_wb_ex_rc_q))
 				: (ex_pkt_q.dec.rc_rd  & ex_w_g0 & (wb_in.gpr_rd0 == ex_pkt_q.dec.rc));
 
-			(* keep = 1 *) wire p_fc_fp = ex_slot_free
+			wire p_fc_fp = ex_slot_free
 				? (rf_uop_q.frc_rd     & ex_w_fp & (wb_in.fpr_rd  == rf_wb_frc_q))
 				: (ex_pkt_q.dec.frc_rd & ex_w_fp & (wb_in.fpr_rd  == ex_h_frc));
 
@@ -1178,6 +1219,7 @@ module ppc604_id_rf
 	wire _unused_seq = &{1'b0, PKG_ANCHOR, seq_next_ra, seq_next_rc, rf_in_rd_idx, in_ldchk_frd,
 	                     ex_ld_gpr_v, d1_ld_gpr_v, d2_ld_gpr_v, ex_ld_fpr_v, d1_ld_fpr_v, d2_ld_fpr_v,
 	                     ex_op_a_next, ex_op_b_next, ex_op_c_next, rf_cr_sel_out,
+	                     rf_wb_ex_ra_en_q, rf_wb_ex_rb_en_q,
 	                     ex_pack_fa_n, ex_pack_fb_n, ex_pack_fc_n, ex_slot_b[4:3],
 	                     id_pkt.insn, seq_skid_pkt.insn, rf_pkt.insn};
 
@@ -1399,6 +1441,17 @@ module ppc604_id_rf
 			ex_valid_q      <= 1'b0;
 		end
 	end
+
+	/* synthesis translate_off */
+	always_ff @(posedge clk) begin
+		if (!AUTO_SCOREBOARD && ~reset && def_v_q) begin
+			if ((wb_w0_v && (wb_in.gpr_rd0[0] == def_rd_q[0])) ||
+			    (wb_w1_v && (wb_in.gpr_rd1[0] == def_rd_q[0])))
+				$fatal(1, "ppc604_id_rf: deferred GPR bank conflict def=%0d w0=(%b,%0d) w1=(%b,%0d)",
+				       def_rd_q, wb_w0_v, wb_in.gpr_rd0, wb_w1_v, wb_in.gpr_rd1);
+		end
+	end
+	/* synthesis translate_on */
 
 endmodule
 

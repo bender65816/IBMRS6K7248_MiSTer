@@ -1735,19 +1735,19 @@ public:
 			wr_u64(0x2328, dbl_bits(77.5));  // f9 = 77.5 (WAW winner)
 
 			// 0x0300 DSI handler: FIRST instruction captures CR (proving CR1 from older CQ fadd. ALREADY committed!),
-			// then enables MSR[FP]=1 to save f1, f4, FPSCR, and SRR0!
+			// then enables MSR[FP]=1 to save f1, f4, FPSCR, and SRR0 into [r28 + 0..24]!
 			wr_ram32(0x0300, op_mfcr(20));             // FIRST insn: captures CR1 before anything else!
-			wr_ram32(0x0304, op_stw(20, 0, 0x2010));   // CR at 0x0300 entry
+			wr_ram32(0x0304, op_stw(20, 28, 0));       // CR at 0x0300 entry
 			wr_ram32(0x0308, op_mfspr(25, 26));
-			wr_ram32(0x030C, op_stw(25, 0, 0x2014));   // SRR0 == faulting lwz
+			wr_ram32(0x030C, op_stw(25, 28, 4));       // SRR0 == faulting load
 			wr_ram32(0x0310, op_mfmsr(21));
 			wr_ram32(0x0314, op_ori(21, 21, 0x2000));  // enable MSR[FP] inside handler
 			wr_ram32(0x0318, op_mtmsr(21));
 			wr_ram32(0x031C, op_isync());
-			wr_ram32(0x0320, op_stfd(1, 0, 0x2018));   // f1 from older CQ fdiv!
-			wr_ram32(0x0324, op_stfd(4, 0, 0x2020));   // f4 from older CQ fadd.!
+			wr_ram32(0x0320, op_stfd(1, 28, 8));       // f1 at 0x0300 entry
+			wr_ram32(0x0324, op_stfd(4, 28, 16));      // f4 at 0x0300 entry
 			wr_ram32(0x0328, op_mffs(7));
-			wr_ram32(0x032C, op_stfd(7, 0, 0x2028));   // FPSCR from older CQ ops!
+			wr_ram32(0x032C, op_stfd(7, 28, 24));      // FPSCR at 0x0300 entry
 			wr_ram32(0x0330, op_addi(25, 25, 4));
 			wr_ram32(0x0334, op_mtspr(26, 25));
 			wr_ram32(0x0338, op_rfi());
@@ -1791,6 +1791,7 @@ public:
 			em(op_bc(4, 2, int16_t(int32_t(cq_lp) - int32_t(pc))));
 
 			// (b) Younger 0x0300 DSI page fault while older CQ ops (fdiv 1/3 + fadd. 1+3=4) are in flight!
+			em(op_addi(28, 0, 0x2010));
 			em(op_addis(11, 0, 0x4000)); // unmapped DSI address
 			em(op_fdiv(1, 5, 6));        // f1 = 1.0/3.0 -> sets XX=1, FX=1 in FPSCR!
 			em(op_fadd(4, 5, 6, true));  // fadd. f4 = 4.0 -> sets CR1[0]=FX=1!
@@ -1820,6 +1821,14 @@ public:
 			em(op_stfd(15, 0, 0x2048));  // FPSCR has ZX=1!
 			em(op_stw(10, 0, 0x2050));   // still 20!
 
+			// (g) Speculative CQ push behind faulting lfd (0x0300 DSI) -> MUST flush speculative CQ fdiv!
+			em(op_lfd(1, 13, 0));        // f1 = 77.5 (must stay 77.5 at 0x0300 entry!)
+			em(op_mtfsf(0xFF, 8));       // clear FPSCR=0 & drain pipeline so f1 is retired before lfd
+			em(op_addi(28, 0, 0x2060));  // DSI capture buffer for (g)
+			uint32_t spec_cq_dsi_pc = pc;
+			em(op_lfd(17, 11, 0));       // FAULTING lfd @ 0x40000000 -> 0x0300 DSI!
+			em(op_fdiv(1, 5, 6));        // independent speculative CQ fdiv (1/3) -> MUST be flushed on DSI!
+
 			// (f) MSR[FE0]=1 direct non-CQ 0x0700 FP enabled exception trap!
 			em(op_mtfsf(0xFF, 8));       // clear FPSCR
 			em(op_mtfsb1(27));           // enable ZE (bit 27 = 0x10)
@@ -1846,7 +1855,7 @@ public:
 					else if (last_ret_pc == stop_pc) { done = true; break; }
 				}
 			}
-			for (uint32_t a = 0x2000; a < 0x2080; a += 32) done &= issue_directed_snoop(a, false);
+			for (uint32_t a = 0x2000; a < 0x20A0; a += 32) done &= issue_directed_snoop(a, false);
 			if (!done) {
 				std::fprintf(stderr, "FAIL: IPC 8.5 Track 1 FPU CQ timed out\n");
 				return false;
@@ -1859,6 +1868,8 @@ public:
 			uint32_t fpe_s0  = rd_ram32(0x2040), fpe_s1   = rd_ram32(0x2044);
 			uint64_t zx_fps  = rd_u64(0x2048);
 			uint32_t r10_fin = rd_ram32(0x2050);
+			uint32_t scq_s0  = rd_ram32(0x2064);
+			uint64_t scq_f1  = rd_u64(0x2068),   scq_fps  = rd_u64(0x2078);
 
 			bool cq_ok = (f1_ov == dbl_bits(25.0)) && (r10_ov == 20u) && (cq_cyc <= 32u) &&
 			             (dsi_srr0 == cq_dsi_pc) && (((dsi_cr >> 24) & 0xFu) == 0x8u) &&
@@ -1866,17 +1877,21 @@ public:
 			             ((dsi_fpscr & 0x82000000ull) == 0x82000000ull) && // FX|XX committed!
 			             (br_f1 == dbl_bits(25.0)) && (waw_f1 == dbl_bits(77.5)) &&
 			             ((zx_fps & 0x04000000ull) != 0ull) && (r10_fin == 20u) &&
+			             (scq_s0 == spec_cq_dsi_pc) && (scq_f1 == dbl_bits(77.5)) &&
+			             ((scq_fps & 0xFFFFFFFFull) == 0ull) &&
 			             (fpe_s0 == fpe_pc) && ((fpe_s1 & 0x00100000u) != 0u);
 			if (!cq_ok) {
-				std::fprintf(stderr, "FAIL: IPC 8.5 Track 1 FPU CQ: f1=%016llx r10=%u cq_cyc=%llu dsi_srr0=%08x/%08x dsi_cr=%08x dsi_f1=%016llx dsi_f4=%016llx dsi_fpscr=%08x br_f1=%016llx waw_f1=%016llx zx=%08x fpe=%08x/%08x srr1=%08x\n",
+				std::fprintf(stderr, "FAIL: IPC 8.5 Track 1 FPU CQ: f1=%016llx r10=%u cq_cyc=%llu dsi_srr0=%08x/%08x dsi_cr=%08x dsi_f1=%016llx dsi_f4=%016llx dsi_fpscr=%08x br_f1=%016llx waw_f1=%016llx zx=%08x scq=(%08x/%08x f1=%016llx fps=%08x) fpe=%08x/%08x srr1=%08x\n",
 				             static_cast<unsigned long long>(f1_ov), r10_ov, static_cast<unsigned long long>(cq_cyc),
 				             dsi_srr0, cq_dsi_pc, dsi_cr,
 				             static_cast<unsigned long long>(dsi_f1), static_cast<unsigned long long>(dsi_f4),
 				             uint32_t(dsi_fpscr), static_cast<unsigned long long>(br_f1),
-				             static_cast<unsigned long long>(waw_f1), uint32_t(zx_fps), fpe_s0, fpe_pc, fpe_s1);
+				             static_cast<unsigned long long>(waw_f1), uint32_t(zx_fps),
+				             scq_s0, spec_cq_dsi_pc, static_cast<unsigned long long>(scq_f1), uint32_t(scq_fps),
+				             fpe_s0, fpe_pc, fpe_s1);
 				all_sub_ok = false;
 			} else {
-				std::printf("  [PASS] 8.5 Track 1 FPU CQ + Precise Exceptions: fdiv+20*addi=%llu cyc, DSI drained CR1=0x%x/f1/f4/FPSCR, br-survive+WAW+FE0 0x0700 OK\n",
+				std::printf("  [PASS] 8.5 Track 1 FPU CQ + Precise Exceptions: fdiv+20*addi=%llu cyc, DSI drained CR1=0x%x/f1/f4/FPSCR, spec-CQ flush+br-survive+WAW+FE0 0x0700 OK\n",
 				            static_cast<unsigned long long>(cq_cyc), (dsi_cr >> 24) & 0xFu);
 			}
 		}

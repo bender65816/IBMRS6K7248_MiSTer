@@ -23,7 +23,9 @@
   `endif
 `endif
 
-module ppc604_dcache_vipt (
+module ppc604_dcache_vipt #(
+	parameter bit UTLB_EXACT_ASSERT = 1'b1
+) (
 	input  wire         clk,
 	input  wire         reset,
 
@@ -41,6 +43,7 @@ module ppc604_dcache_vipt (
 
 	// EX -> D1 pipeline request port
 	input  wire         ex_valid,
+	input  wire         ex_is_mem_ff,     // Pure-FF superset of ex_valid for 1-LUT ex_rdw_haz_c (cuts dcache->core->dcache loop!)
 	output logic        ex_ready,
 	input  wire  [31:0] ex_ea,            // Unmunged effective address from EX AGU
 	input  wire  [31:0] ex_insn,          // Raw instruction word for MPC604 0x0600 DSISR encoding
@@ -86,6 +89,10 @@ module ppc604_dcache_vipt (
 	input  wire  [31:0] ptw_wdata,
 	output logic        ptw_ack,
 	output logic [31:0] ptw_rdata,
+
+	// D1A -> EX 1-bubble fast integer load-hit bypass port (32-bit; lfd uses D2->EX bypass!)
+	output logic        d1a_fast_ld_valid,
+	output logic [31:0] d1a_fast_ld_rdata,
 
 	// D2 -> WB response & precise commit/flush handshake
 	output logic        d2_resp_valid,
@@ -298,6 +305,16 @@ module ppc604_dcache_vipt (
 
 	// D1A stage registers (M10K + synchronous MMU readout stage; zero logic after MMU/M10K!)
 	logic                  d1a_valid_q;
+	logic                  d1a_from_ex_q;    // 1 iff D1A holds a fresh op launched from EX on prior edge
+	logic                  d1a_fast_elig_q;  // Pre-registered EX fast-load eligibility + coherent uDTLB hit (severs u_mmu!)
+	logic [19:0]           d1a_pred_rpn_q;   // EX-registered coherent RPN from real-mode / 4-entry uDTLB
+	(* dont_merge *) logic [1:0] d1a_pred_way_lo_q;  // EX-predicted way for D1A fast int32 load (severs tag_ram from data!)
+	(* dont_merge *) logic [1:0] d1a_pred_way_tag_q; // EX-predicted way for D1A tag verification
+	(* ramstyle = "logic" *) logic [1:0] way_pred_q [0:63]; // 64-entry pure-FF per-set MRU way predictor (0 MLABs!)
+	logic [3:0]            udtlb_v_q;        // 4-entry coherent EX load micro-DTLB for MSR[DR]=1 (flushed on wb_flush/PTW/DCFI)
+	logic [1:0]            udtlb_rr_q;
+	logic [19:0]           udtlb_vpn_q [0:3];
+	logic [19:0]           udtlb_rpn_q [0:3];
 	logic                  d1a_stale_q;      // Set if D1A waited behind a stalled stage / M10K write and needs re-read
 	req_op_t               d1a_op_q;
 	logic                  d1a_pass2_q;      // 1 when D1A is executing pass 2 of an unaligned BE op
@@ -762,6 +779,88 @@ module ppc604_dcache_vipt (
 		end
 	endgenerate
 
+	// D1A -> EX 1-bubble fast load-hit bypass (naturally-aligned integer loads + DW-aligned 64-bit lfd!)
+	// Uses EX-registered coherent uDTLB RPN (completely severs u_mmu from BOTH d1a_fast_ld_valid AND d1a_fast_ld_rdata!).
+	// uDTLB installs only verified cacheable loads and flushes on wb_flush / PTW / DCFI / ~MSR[DR] (exact in silicon!).
+	logic [3:0]            ex_udtlb_hit_c;
+	logic [19:0]           ex_udtlb_rpn_c;
+	always_comb begin
+		ex_udtlb_rpn_c = 20'd0;
+		for (int k = 0; k < 4; k++) begin
+			ex_udtlb_hit_c[k] = udtlb_v_q[k] & (udtlb_vpn_q[k] == ex_ea[31:12]);
+			if (ex_udtlb_hit_c[k])
+				ex_udtlb_rpn_c |= udtlb_rpn_q[k];
+		end
+	end
+	wire ex_fast_int_ld_c = ~ex_is_fp & ~ex_is_ext & ~ex_brev & ~ex_ljust &
+	                        ~(msr_le & ex_is_multi) & (ex_str_bytes == 7'd0) &
+	                        (((ex_size == 4'd4) & (ex_ea[1:0] == 2'b00)) |
+	                         ((ex_size == 4'd2) & ~ex_ea[0]) |
+	                         (ex_size == 4'd1));
+	wire ex_fast_elig_c   = (ex_cop == COP_WORD) & ex_rd & ~ex_we & (ex_resv == RESV_NONE) &
+	                        ex_fast_int_ld_c &
+	                        hid0_dce & ~dabr[0] & (~msr_dr | (|ex_udtlb_hit_c));
+
+	(* keep = 1 *) wire [WAYS-1:0] d1a_tag_hit_lo18_0;
+	(* keep = 1 *) wire [WAYS-1:0] d1a_tag_hit_hi2v_0;
+	generate
+		for (gw = 0; gw < WAYS; gw++) begin : g_d1a_tag_cmp
+			(* keep = 1 *) wire [5:0] d1a_g3_eq = {
+				(tag_ram_q[gw].rpn[17:15] == d1a_pred_rpn_q[17:15]),
+				(tag_ram_q[gw].rpn[14:12] == d1a_pred_rpn_q[14:12]),
+				(tag_ram_q[gw].rpn[11:9]  == d1a_pred_rpn_q[11:9]),
+				(tag_ram_q[gw].rpn[8:6]   == d1a_pred_rpn_q[8:6]),
+				(tag_ram_q[gw].rpn[5:3]   == d1a_pred_rpn_q[5:3]),
+				(tag_ram_q[gw].rpn[2:0]   == d1a_pred_rpn_q[2:0])
+			};
+			assign d1a_tag_hit_lo18_0[gw] = &d1a_g3_eq;
+			assign d1a_tag_hit_hi2v_0[gw] = tag_ram_q[gw].valid & (tag_ram_q[gw].rpn[19:18] == d1a_pred_rpn_q[19:18]);
+		end
+	endgenerate
+	// Verify ONLY the EX-predicted way (severs tag_ram completely from all 64 bits of d1a_fast_ld_rdata & saves ~300 ALMs!)
+	wire                   d1a_pred_hit_c = d1a_tag_hit_lo18_0[d1a_pred_way_tag_q] & d1a_tag_hit_hi2v_0[d1a_pred_way_tag_q];
+
+	logic [31:0]           d1a_fast_ld_rdata_c;
+	wire                   d1a_sb_idx_hit_c =
+		(sb_valid_q[0] & (sb_pa_dw_q[0][8:0] == d1a_op_q.ea[11:3])) |
+		(sb_valid_q[1] & (sb_pa_dw_q[1][8:0] == d1a_op_q.ea[11:3])) |
+		(sb_valid_q[2] & (sb_pa_dw_q[2][8:0] == d1a_op_q.ea[11:3])) |
+		(sb_valid_q[3] & (sb_pa_dw_q[3][8:0] == d1a_op_q.ea[11:3])) |
+		(d1b_valid_q & ((d1b_op_q.cop != COP_WORD) |
+		                (d1b_op_q.we & ((d1b_cam_ea_lo_q == d1a_op_q.ea[11:3]) | d1b_pass2_q | d1b_cross_dw_q)))) |
+		(d2_valid_q  & ((d2_op_q.cop != COP_WORD) |
+		                (d2_op_q.we  & ((d2_ea_munged_lo_q == d1a_op_q.ea[11:3]) | d2_pass2_q | d2_cross_dw_q))));
+
+	always_comb begin
+		// 1-LUT6 pure-FF predicted-way 32-bit int data mux straight out of M10K data_ram (ZERO tag_ram on data path!)
+		automatic logic [63:0] p_dw;
+		automatic logic [31:0] w32;
+		automatic logic [15:0] h16;
+		automatic logic [7:0]  b8;
+		p_dw = way_rdata_raw[d1a_pred_way_lo_q];
+		w32  = d1a_orig_off_q[2] ? p_dw[31:0] : p_dw[63:32];
+		h16  = d1a_orig_off_q[1] ? w32[15:0]  : w32[31:16];
+		b8   = d1a_orig_off_q[0] ? h16[7:0]   : h16[15:8];
+		if (d1a_op_q.size == 4'd1)
+			d1a_fast_ld_rdata_c = {24'd0, b8};
+		else if (d1a_op_q.size == 4'd2)
+			d1a_fast_ld_rdata_c = {{16{d1a_op_q.sext & h16[15]}}, h16};
+		else
+			d1a_fast_ld_rdata_c = w32;
+	end
+
+	assign d1a_fast_ld_valid =
+		state[B_IDLE] & ~wb_flush & ~snoop_req & d1a_valid_q & d1a_from_ex_q & d1a_fast_elig_q &
+		~d1a_stale_q & ~d1a_pass2_q & d1a_pred_hit_c & ~d1a_sb_idx_hit_c;
+	assign d1a_fast_ld_rdata = d1a_fast_ld_rdata_c;
+
+	// D1B 4:1 hit way doubleword mux
+	logic [63:0]           d1b_hit_dw_c;
+	always_comb begin
+		for (int b = 0; b < 8; b++)
+			d1b_hit_dw_c[8*b +: 8] = d1b_way_data_q[d1b_hit_way_idx_b[b]][8*b +: 8];
+	end
+
 	logic [4:0]            d1b_way_lfs_c [0:WAYS-1];
 	logic [15:0]           d1b_st_base_be16_c;
 	logic [15:0]           d1b_st_sh_be16_c;
@@ -1082,7 +1181,7 @@ module ppc604_dcache_vipt (
 	// Conservative 3-bit set-modulo match (set[2:0]) guarantees 0 M10K RDW collisions and 0 premature D1A/D1B pops
 	// in a single LUT6 per stage while allowing 1.000-IPC background drain across sequential/strided cache lines!
 	wire coal_hold_head = wb_store_commit & (sb_commit_ptr == (sb_head + 2'd1)) & sb_coal_prev_ok_q[sb_commit_ptr];
-	(* keep = 1 *) wire ex_rdw_haz_c  = ex_valid    &               (ex_ea[6:5]     == sb_head_ex_set2_q);
+	(* keep = 1 *) wire ex_rdw_haz_c  = ex_is_mem_ff &              (ex_ea[6:5]     == sb_head_ex_set2_q);
 	(* keep = 1 *) wire d1a_ld_haz_c  = d1a_valid_q & d1a_op_q.rd & (d1a_haz_set2_q == sb_head_set2_q);
 	(* keep = 1 *) wire d1b_ld_haz_c  = d1b_valid_q & d1b_op_q.rd & (d1b_haz_set2_q == sb_head_set2_q);
 	(* keep = 1 *) wire d2_ld_head_c  = d2_valid_q  & d2_op_q.rd  & d2_sb_pa_hit_q[sb_head];
@@ -1557,6 +1656,29 @@ module ppc604_dcache_vipt (
 
 	// Reset-free Datapath, Payload, Store-Buffer Data/Addr/BE, CAM & Shared 256-bit Line Buffer!
 	always_ff @(posedge clk) begin
+		if (ex_launch) begin
+			d1a_pred_rpn_q     <= ~msr_dr ? ex_ea[31:12] : ex_udtlb_rpn_c;
+			d1a_pred_way_lo_q  <= way_pred_q[ex_ea[10:5]];
+			d1a_pred_way_tag_q <= way_pred_q[ex_ea[10:5]];
+		end
+		if (d1b_valid_q & d1b_op_q.rd & (|(d1b_tag_hit_lo18_0 & d1b_tag_hit_hi2v_0))) begin
+			way_pred_q[d1b_set_idx_q[5:0]] <= d1b_hit_way_idx;
+		end
+		if (d1b_valid_q & ~wb_flush & ~hid0_dcfi & ~mmu_ptw_busy & ~state[B_MMU_WAIT] & msr_dr &
+		    d1b_op_q.rd & ~d1b_op_q.we & d1b_mmu_valid_q & d1b_mmu_hit_q &
+		    ~d1b_mmu_dsi_q & ~d1b_mmu_align_q & ~d1b_mmu_wimg_q[2] & ~d1b_dabr_hit_q) begin
+			automatic logic [3:0] u_hit;
+			for (int k = 0; k < 4; k++)
+				u_hit[k] = udtlb_v_q[k] & (udtlb_vpn_q[k] == d1b_op_q.ea[31:12]);
+			if (u_hit[0])      udtlb_rpn_q[0] <= d1b_tag_mmu_rpn_q;
+			else if (u_hit[1]) udtlb_rpn_q[1] <= d1b_tag_mmu_rpn_q;
+			else if (u_hit[2]) udtlb_rpn_q[2] <= d1b_tag_mmu_rpn_q;
+			else if (u_hit[3]) udtlb_rpn_q[3] <= d1b_tag_mmu_rpn_q;
+			else begin
+				udtlb_vpn_q[udtlb_rr_q] <= d1b_op_q.ea[31:12];
+				udtlb_rpn_q[udtlb_rr_q] <= d1b_tag_mmu_rpn_q;
+			end
+		end
 		if (d1a_step_to_d1b) begin
 			for (int w = 0; w < WAYS; w++) begin
 				d1b_way_data_q[w]  <= way_rdata_raw[w];
@@ -1594,12 +1716,10 @@ module ppc604_dcache_vipt (
 		end
 
 		if (d1b_way_dw_ce[0]) begin
-			for (int b = 0; b < 4; b++)
-				d2_hit_way_dw_q[8*b +: 8] <= d1b_way_data_q[d1b_hit_way_idx_b[b]][8*b +: 8];
+			d2_hit_way_dw_q[31:0] <= d1b_hit_dw_c[31:0];
 		end
 		if (d1b_way_dw_ce[1]) begin
-			for (int b = 4; b < 8; b++)
-				d2_hit_way_dw_q[8*b +: 8] <= d1b_way_data_q[d1b_hit_way_idx_b[b]][8*b +: 8];
+			d2_hit_way_dw_q[63:32] <= d1b_hit_dw_c[63:32];
 		end
 
 		if (d1b_step_to_d2) begin : d1b_rf_to_d2_blk
@@ -2075,6 +2195,10 @@ module ppc604_dcache_vipt (
 			sweep_idx_q         <= 8'd0;
 			dcfi_pend_q         <= 1'b0;
 			d1a_valid_q         <= 1'b0;
+			d1a_from_ex_q       <= 1'b0;
+			d1a_fast_elig_q     <= 1'b0;
+			udtlb_v_q           <= 4'd0;
+			udtlb_rr_q          <= 2'd0;
 			d1a_stale_q         <= 1'b0;
 			d1a_pass2_q         <= 1'b0;
 			d1b_valid_q         <= 1'b0;
@@ -2128,6 +2252,22 @@ module ppc604_dcache_vipt (
 			fsm_sb_no_lo_q      <= 1'b0;
 			fsm_sb_merge_beat_q <= 1'b0;
 		end else begin
+			d1a_from_ex_q    <= ex_launch & ~wb_flush;
+			if (ex_launch)
+				d1a_fast_elig_q <= ex_fast_elig_c;
+			if (wb_flush | hid0_dcfi | mmu_ptw_busy | state[B_MMU_WAIT] | ~msr_dr) begin
+				udtlb_v_q <= 4'd0;
+			end else if (d1b_valid_q & d1b_op_q.rd & ~d1b_op_q.we & d1b_mmu_valid_q & d1b_mmu_hit_q &
+			             ~d1b_mmu_dsi_q & ~d1b_mmu_align_q & ~d1b_mmu_wimg_q[2] & ~d1b_dabr_hit_q) begin
+				automatic logic [3:0] u_hit_c;
+				for (int k = 0; k < 4; k++)
+					u_hit_c[k] = udtlb_v_q[k] & (udtlb_vpn_q[k] == d1b_op_q.ea[31:12]);
+				if (~(|u_hit_c)) begin
+					udtlb_v_q[udtlb_rr_q] <= 1'b1;
+					udtlb_rr_q            <= udtlb_rr_q + 2'd1;
+				end
+			end
+
 			if (hid0_dcfi)
 				dcfi_pend_q <= 1'b1;
 
@@ -2389,6 +2529,10 @@ module ppc604_dcache_vipt (
 					fsm_unc_no_lo_q <= (d2_st_dw_be[3:0]  == 4'b0000);
 					fsm_unc_lo_q    <= sb_head_comm_other ? (sb_head_be_c[7:4] == 4'b0000)
 					                                      : (d2_st_dw_be[7:4]  == 4'b0000);
+					// Mutually exclusive S_IDLE owner pre-decode (2 LUTs; severs 9-branch priority chain from fsm_owner_q!)
+					fsm_owner_q     <= sb_head_comm_other                              ? 2'd1 :
+					                   (snoop_req & ~sb_has_comm_q & ~wb_store_commit) ? 2'd2 :
+					                   d2_valid_q                                      ? 2'd0 : 2'd3;
 
 					if (d2_step_pass2) begin
 						state <= S_D1_RELAUNCH;
@@ -2401,7 +2545,6 @@ module ppc604_dcache_vipt (
 						fsm_sb_pop_q      <= 1'b1;
 						state             <= S_FSM_WR;
 					end else if (sb_head_comm_other) begin
-						fsm_owner_q         <= 2'd1;
 						fsm_after_wb_fill_q <= 1'b0;
 						fsm_after_wb_zero_q <= 1'b0;
 						if (sb_unc_q[sb_head]) begin
@@ -2412,7 +2555,6 @@ module ppc604_dcache_vipt (
 							state            <= S_SB_LOOK;
 						end
 					end else if (snoop_req & ~sb_has_comm_q & ~wb_store_commit) begin
-						fsm_owner_q         <= 2'd2;
 						fsm_snoop_we_q      <= snoop_we;
 						fsm_snoop_set2_q    <= mode_604e;
 						fsm_after_wb_fill_q <= 1'b0;
@@ -2431,7 +2573,6 @@ module ppc604_dcache_vipt (
 						fsm_after_wb_zero_q <= 1'b0;
 
 						if (d2_valid_q & d2_need_fsm & ~wb_flush & ~sb_has_comm_q) begin
-							fsm_owner_q <= 2'd0;
 							if (~d2_mmu_valid_q | d2_mmu_miss_q) begin
 								state <= S_MMU_WAIT;
 							end else if (d2_is_word & d2_is_unc) begin
@@ -2447,7 +2588,6 @@ module ppc604_dcache_vipt (
 							state <= S_D1_RELAUNCH;
 						end else if (pf_pend_q & ~d2_valid_q & ~d1b_valid_q & ~d1a_valid_q &
 						             (saved_cnt_q == 2'd0) & ~ex_valid & ~sb_has_comm_q) begin
-							fsm_owner_q      <= 2'd3;
 							fsm_snoop_set2_q <= mode_604e;
 							pf_pend_q        <= 1'b0;
 							state            <= S_PF_LOOK;
@@ -3121,6 +3261,40 @@ module ppc604_dcache_vipt (
 			    ({fsm_rpn_q, fsm_req_set_q[6:0], fsm_sb_dw_q} != sb_pa_dw_q[sb_head]) ||
 			    (fsm_sb_no_lo_q != (sb_be_q[sb_head][3:0] == 4'b0000)))
 				$fatal(1, "SB FSM merge/unc payload mismatch");
+		end
+		if (UTLB_EXACT_ASSERT & ~reset & d1a_fast_ld_valid &
+		    ~(mmu_d1_valid & mmu_d1_hit & ~mmu_d1_dsi_fault & ~mmu_d1_align_fault &
+		      ~mmu_d1_wimg[2] & ~d1a_dabr_hit & (d1a_pred_rpn_q == mmu_d1_rpn)))
+			$fatal(1, "ppc604_dcache_vipt: coherent uDTLB mismatch ea=%08x pred=%05x mmu=%05x v=%0b h=%0b dsi=%0b aln=%0b ci=%0b dabr=%0b",
+			       d1a_op_q.ea, d1a_pred_rpn_q, mmu_d1_rpn, mmu_d1_valid, mmu_d1_hit,
+			       mmu_d1_dsi_fault, mmu_d1_align_fault, mmu_d1_wimg[2], d1a_dabr_hit);
+	end
+
+	logic        dbg_d1b_fast_v_q;
+	logic        dbg_d2_fast_v_q;
+	logic [31:0] dbg_d1b_fast_d_q, dbg_d2_fast_d_q;
+	always_ff @(posedge clk) begin
+		if (reset | wb_flush) begin
+			dbg_d1b_fast_v_q <= 1'b0;
+			dbg_d2_fast_v_q  <= 1'b0;
+		end else begin
+			if (UTLB_EXACT_ASSERT & dbg_d2_fast_v_q & state[B_IDLE]) begin
+				if (~d2_resp_valid | d2_exc_valid | (d2_rdata[31:0] != dbg_d2_fast_d_q))
+					$fatal(1, "d1a_fast_ld mismatch vs D2: resp=%0b exc=%0b fast=%08x d2=%08x",
+					       d2_resp_valid, d2_exc_valid, dbg_d2_fast_d_q, d2_rdata[31:0]);
+			end
+			if (d1b_step_to_d2) begin
+				dbg_d2_fast_v_q  <= dbg_d1b_fast_v_q;
+				dbg_d2_fast_d_q  <= dbg_d1b_fast_d_q;
+			end else if (d2_retiring | (d1b_valid_q & d1b_stale_q)) begin
+				dbg_d2_fast_v_q  <= 1'b0;
+			end
+			if (d1a_step_to_d1b) begin
+				dbg_d1b_fast_v_q  <= d1a_fast_ld_valid;
+				dbg_d1b_fast_d_q  <= d1a_fast_ld_rdata;
+			end else if (d1b_step_to_d2) begin
+				dbg_d1b_fast_v_q  <= 1'b0;
+			end
 		end
 	end
 	/* synthesis translate_on */
