@@ -57,7 +57,6 @@ set_global_assignment -name SEED 8
 # Per-hierarchy speed isolation for 148.5 MHz pll_hdmi (ascal/osd)
 set_instance_assignment -name AUTO_RESOURCE_SHARING OFF -to "ascal:ascal"
 set_instance_assignment -name MUX_RESTRUCTURE OFF -to "ascal:ascal"
-set_instance_assignment -name QII_AUTO_PACKED_REGISTERS AUTO -to "ascal:ascal"
 set_instance_assignment -name PHYSICAL_SYNTHESIS_REGISTER_RETIMING OFF -to "ascal:ascal"
 set_instance_assignment -name AUTO_RESOURCE_SHARING OFF -to "osd:hdmi_osd"
 set_instance_assignment -name MUX_RESTRUCTURE OFF -to "osd:hdmi_osd"
@@ -126,6 +125,9 @@ set_global_assignment -name OPTIMIZATION_TECHNIQUE AREA -entity altera_pll_recon
 set_global_assignment -name OPTIMIZATION_TECHNIQUE AREA -entity altera_pll_reconfig_core
 set_global_assignment -name OPTIMIZATION_TECHNIQUE AREA -entity ppc604_spr_pmu_wb
 set_global_assignment -name OPTIMIZATION_TECHNIQUE AREA -entity ppc604_div_r4
+set_global_assignment -name OPTIMIZATION_TECHNIQUE AREA -entity IBMRS6K7248_machine
+set_global_assignment -name OPTIMIZATION_TECHNIQUE AREA -entity pll_hdmi_adj
+set_global_assignment -name OPTIMIZATION_TECHNIQUE AREA -entity f2sdram_safe_terminator
 
 
 # CD audio: the CD drive's player (PLAY AUDIO from CUE/BIN and CHD images; needs the ibmrs6k Main); comment out to leave it out
