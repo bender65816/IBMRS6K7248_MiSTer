@@ -450,30 +450,33 @@ wire can_take_pf  = l2_ready && l2_enable && !snp_active && !snoop_req && !dma_r
                     !flush_pend && !inval_pend && !flush_all_req && !inval_all_req &&
                     !c_req && !io_busy && pf_pend && !pf_inflight && !cdc_busy;
 
-// Stage-0 parallel bank range check at S_IDLE launch edge (<= 4 LUT levels)
-wire [11:0] s0_mb_in = snp_l2_ready ? snp_phys_line[31:20]
-                                    : (can_take_dma ? {1'b0, dma_addr[30:20]} : c_addr[31:20]);
-logic [7:0] s0_bhit;
+// Stage-0 parallel bank range check cofactored per requester before snp_l2_ready/can_take_dma select
+logic [7:0] snp_bhit_w, dma_bhit_w, cpu_bhit_w, s0_bhit;
 
 always_comb begin
 	for (int n = 0; n < 8; n++) begin
 		logic [9:0] st_n;
 		logic [9:0] ed_n;
-		st_n       = bank_start[10 * n +: 10];
-		ed_n       = bank_end[10 * n +: 10];
-		s0_bhit[n] = bank_en[n] && bk_dram[n] && (s0_mb_in[11:10] == 2'b00) &&
-		             (s0_mb_in[9:0] >= st_n) && (s0_mb_in[9:0] <= ed_n);
+		logic       en_n;
+		st_n          = bank_start[10 * n +: 10];
+		ed_n          = bank_end[10 * n +: 10];
+		en_n          = bank_en[n] && bk_dram[n];
+		snp_bhit_w[n] = en_n && (snp_phys_line[31:30] == 2'b00) &&
+		                (snp_phys_line[29:20] >= st_n) && (snp_phys_line[29:20] <= ed_n);
+		dma_bhit_w[n] = en_n && (dma_addr[30] == 1'b0) &&
+		                (dma_addr[29:20] >= st_n) && (dma_addr[29:20] <= ed_n);
+		cpu_bhit_w[n] = en_n && (c_addr[31:30] == 2'b00) &&
+		                (c_addr[29:20] >= st_n) && (c_addr[29:20] <= ed_n);
 	end
+	s0_bhit = snp_l2_ready ? snp_bhit_w : (can_take_dma ? dma_bhit_w : cpu_bhit_w);
 end
 
-// Stage-1 pre-muxed bank parameters + single 6-bit subtractor and 8-bit adder
+// Stage-1 parallel per-bank MB calculation selected after arithmetic by win[0..7]
 logic       s1_ram_hit;
 logic [7:0] s1_ram_mb;
 
 always_comb begin
 	logic [7:0] win;
-	logic [5:0] win_start, win_mn, win_boff;
-	logic [7:0] win_base;
 	win[0] = dec_bhit_q[0];
 	win[1] = dec_bhit_q[1] & ~dec_bhit_q[0];
 	win[2] = dec_bhit_q[2] & ~(|dec_bhit_q[1:0]);
@@ -484,18 +487,14 @@ always_comb begin
 	win[7] = dec_bhit_q[7] & ~(|dec_bhit_q[6:0]);
 
 	s1_ram_hit = |dec_bhit_q;
-	win_start  = '0;
-	win_mn     = '0;
-	win_base   = '0;
+	s1_ram_mb  = '0;
 	for (int n = 0; n < 8; n++) begin
 		logic [5:0] mn;
-		mn        = bk_huge[n] ? 6'h3F : (bk_big[n] ? 6'h1F : 6'h07);
-		win_start |= {6{win[n]}} & bank_start[10 * n +: 6];
-		win_mn    |= {6{win[n]}} & mn;
-		win_base  |= {8{win[n]}} & bk_base[8 * n +: 8];
+		logic [7:0] mb_n;
+		mn         = bk_huge[n] ? 6'h3F : (bk_big[n] ? 6'h1F : 6'h07);
+		mb_n       = bk_base[8 * n +: 8] + {2'd0, (r_addr[25:20] - bank_start[10 * n +: 6]) & mn};
+		s1_ram_mb |= {8{win[n]}} & mb_n;
 	end
-	win_boff  = (r_addr[25:20] - win_start) & win_mn;
-	s1_ram_mb = s1_ram_hit ? (win_base + {2'd0, win_boff}) : 8'd0;
 end
 
 // Shallow tag compare & victim way select in S_TAG (<= 4 LUT levels; victim dirty checked in S_WB_RD0)
@@ -1445,6 +1444,48 @@ always_ff @(posedge clk_mem) begin
 		end
 	end
 end
+
+/* synthesis translate_off */
+always_ff @(posedge clk) begin
+	if (!reset) begin
+		automatic logic [11:0] sim_s0_mb_in;
+		automatic logic [7:0]  sim_s0_bhit, sim_win, sim_win_base, sim_s1_mb;
+		automatic logic [5:0]  sim_win_start, sim_win_mn, sim_win_boff;
+		sim_s0_mb_in = snp_l2_ready ? snp_phys_line[31:20]
+		                            : (can_take_dma ? {1'b0, dma_addr[30:20]} : c_addr[31:20]);
+		for (int n = 0; n < 8; n++) begin
+			sim_s0_bhit[n] = bank_en[n] && bk_dram[n] && (sim_s0_mb_in[11:10] == 2'b00) &&
+			                 (sim_s0_mb_in[9:0] >= bank_start[10 * n +: 10]) &&
+			                 (sim_s0_mb_in[9:0] <= bank_end[10 * n +: 10]);
+		end
+		if ((state == S_IDLE) && (s0_bhit != sim_s0_bhit))
+			$fatal(1, "IBMRS6K7248_l2cache: s0_bhit mismatch got=%02x exp=%02x", s0_bhit, sim_s0_bhit);
+
+		sim_win[0]    = dec_bhit_q[0];
+		sim_win[1]    = dec_bhit_q[1] & ~dec_bhit_q[0];
+		sim_win[2]    = dec_bhit_q[2] & ~(|dec_bhit_q[1:0]);
+		sim_win[3]    = dec_bhit_q[3] & ~(|dec_bhit_q[2:0]);
+		sim_win[4]    = dec_bhit_q[4] & ~(|dec_bhit_q[3:0]);
+		sim_win[5]    = dec_bhit_q[5] & ~(|dec_bhit_q[4:0]);
+		sim_win[6]    = dec_bhit_q[6] & ~(|dec_bhit_q[5:0]);
+		sim_win[7]    = dec_bhit_q[7] & ~(|dec_bhit_q[6:0]);
+		sim_win_start = '0;
+		sim_win_mn    = '0;
+		sim_win_base  = '0;
+		for (int n = 0; n < 8; n++) begin
+			automatic logic [5:0] mn;
+			mn             = bk_huge[n] ? 6'h3F : (bk_big[n] ? 6'h1F : 6'h07);
+			sim_win_start |= {6{sim_win[n]}} & bank_start[10 * n +: 6];
+			sim_win_mn    |= {6{sim_win[n]}} & mn;
+			sim_win_base  |= {8{sim_win[n]}} & bk_base[8 * n +: 8];
+		end
+		sim_win_boff = (r_addr[25:20] - sim_win_start) & sim_win_mn;
+		sim_s1_mb    = (|dec_bhit_q) ? (sim_win_base + {2'd0, sim_win_boff}) : 8'd0;
+		if ((state == S_DEC) && (s1_ram_mb != sim_s1_mb))
+			$fatal(1, "IBMRS6K7248_l2cache: s1_ram_mb mismatch got=%02x exp=%02x", s1_ram_mb, sim_s1_mb);
+	end
+end
+/* synthesis translate_on */
 
 wire unused_ok = &{1'b0, mem_up_addr[26:20]};
 
