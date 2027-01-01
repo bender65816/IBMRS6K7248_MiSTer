@@ -1216,10 +1216,18 @@ module ppc604_dcache_vipt #(
 
 	wire d1b_step_h1 = state[B_IDLE] & ~wb_flush & ~d2_step_p2_h1 & ~d2_blk_h1 & d1b_valid_q & ~d1b_stale_q;
 	wire d1b_step_h0 = state[B_IDLE] & ~wb_flush & ~d2_step_p2_h0 & ~d2_blk_h0 & d1b_valid_q & ~d1b_stale_q;
-	wire d1b_step_to_d2 = d2_eff_hit_fast ? d1b_step_h1 : d1b_step_h0;
-	wire d1b_blocking    = d1b_valid_q & ~d1b_step_to_d2 & ~wb_flush;
-	wire d1a_step_to_d1b = state[B_IDLE] & ~wb_flush & ~d2_step_pass2 & ~d1b_blocking &
-	                       d1a_valid_q & ~d1a_stale_q;
+	wire d1a_step_h1 = state[B_IDLE] & ~wb_flush & ~d2_step_p2_h1 & d1a_valid_q & ~d1a_stale_q &
+	                   (~d1b_valid_q | (~d1b_stale_q & ~d2_blk_h1));
+	wire d1a_step_h0 = state[B_IDLE] & ~wb_flush & ~d2_step_p2_h0 & d1a_valid_q & ~d1a_stale_q &
+	                   (~d1b_valid_q | (~d1b_stale_q & ~d2_blk_h0));
+	(* keep *) logic [4:0] d1b_step_b;
+	(* keep *) logic [8:0] d1a_step_b;
+	always_comb begin
+		for (int b = 0; b < 5; b++) d1b_step_b[b] = d2_eff_hit_fast ? d1b_step_h1 : d1b_step_h0;
+		for (int b = 0; b < 9; b++) d1a_step_b[b] = d2_eff_hit_fast ? d1a_step_h1 : d1a_step_h0;
+	end
+	wire d1b_step_to_d2  = d1b_step_b[4];
+	wire d1a_step_to_d1b = d1a_step_b[8];
 
 	// Decoupled stale-D1B / stale-D1A / saved-op relaunch strobes (mutually exclusive with higher-priority S_IDLE arms!)
 	wire idle_relaunch_win = state[B_IDLE] & ~wb_flush & ~d2_valid_q &
@@ -1680,13 +1688,18 @@ module ppc604_dcache_vipt #(
 				udtlb_rpn_q[udtlb_rr_q] <= d1b_tag_mmu_rpn_q;
 			end
 		end
-		if (d1a_step_to_d1b) begin
+		for (int w = 0; w < WAYS; w++) begin
+			if (d1a_step_b[w])
+				d1b_way_data_q[w] <= way_rdata_raw[w];
+		end
+		if (d1a_step_b[4]) begin
 			for (int w = 0; w < WAYS; w++) begin
-				d1b_way_data_q[w]  <= way_rdata_raw[w];
 				d1b_tag_valid_q[w] <= tag_ram_q[w].valid;
 				d1b_tag_rpn_q[w]   <= tag_ram_q[w].rpn;
 			end
 			d1b_plru_q          <= d1a_plru_val;
+		end
+		if (d1a_step_b[5]) begin
 			d1b_mmu_valid_q     <= mmu_d1_valid;
 			d1b_mmu_hit_q       <= mmu_d1_hit;
 			d1b_mmu_miss_q      <= mmu_d1_miss;
@@ -1696,9 +1709,13 @@ module ppc604_dcache_vipt #(
 			d1b_mmu_dsi_q       <= mmu_d1_dsi_fault;
 			d1b_mmu_align_q     <= mmu_d1_align_fault;
 			d1b_mmu_dsisr6_q    <= {mmu_d1_dsisr[31:30], mmu_d1_dsisr[27:25], mmu_d1_dsisr[20]};
+		end
+		if (d1a_step_b[6]) begin
 			d1b_op_q            <= d1a_op_q;
 			d1b_op_q.wdata      <= d1a_st_fmt64_c;
 			d1b_op_q.fmt_done   <= 1'b1;
+		end
+		if (d1a_step_b[7]) begin
 			d1b_set_idx_q       <= d1a_set_idx_q;
 			d1b_haz_set2_q      <= d1a_set_idx_q[1:0];
 			d1b_cam_ea_lo_q     <= d1a_op_q.ea[11:3];
@@ -1723,9 +1740,7 @@ module ppc604_dcache_vipt #(
 			d2_hit_way_dw_q[63:32] <= d1b_hit_dw_c[63:32];
 		end
 
-		if (d1b_step_to_d2) begin : d1b_rf_to_d2_blk
-			automatic logic cop_act_v, mmu_pend_v, word_act_v;
-
+		if (d1b_step_b[0]) begin
 			d2_hit_lfs_p_q    <= d1b_way_lfs_c[d1b_hit_way_idx];
 			// Pure 2-LUT6 tag hit & way registers with zero FSM muxes on .D!
 			d2_init_hit_01_q  <= d1b_mmu_valid_q & d1b_mmu_hit_q &
@@ -1739,9 +1754,14 @@ module ppc604_dcache_vipt #(
 			d2_resv_match_q   <= d2_lwarx_retire_c
 			                     ? ({d2_rpn_q, d2_ea_munged_lo_q[11:5]} == {d1b_mmu_rpn_q, d1b_op_q.ea[11:5]})
 			                     : (resv_pa_q == {d1b_mmu_rpn_q, d1b_op_q.ea[11:5]});
+		end
+		if (d1b_step_b[1]) begin
 			d2_op_q           <= d1b_op_q;
 			if (d1b_exc_valid & ~d1b_exc_is_align)
 				d2_op_q.ea[2:0] <= d1b_ea_munged_lo3_q;
+		end
+		if (d1b_step_b[2]) begin : d1b_rf_to_d2_blk
+			automatic logic cop_act_v, mmu_pend_v, word_act_v;
 
 			cop_act_v  = ~d1b_exc_valid & d1b_mmu_valid_q & ~d1b_mmu_miss_q &
 			             (d1b_op_q.cop != COP_WORD) & (d1b_op_q.cop != COP_DCBT) &
@@ -1768,7 +1788,8 @@ module ppc604_dcache_vipt #(
 			d2_fsm_word_q     <= word_act_v;
 			d2_fsm_zero_q     <= (d1b_op_q.cop == COP_ZERO);
 			d2_p2_cand_q      <= word_act_v & d1b_cross_dw_q & ~d1b_pass2_q;
-
+		end
+		if (d1b_step_b[3]) begin
 			d2_set_idx_q      <= d1b_set_idx_q;
 			d2_orig_off_q     <= d1b_orig_off_q;
 			for (int k = 0; k < 4; k++)

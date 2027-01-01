@@ -398,10 +398,10 @@ logic        is_br_only_cr_q, is_upd_mem_q;
 logic        is_fast_rot_q, is_fast_add_q, is_fast_log_q, is_fast_exts_q, is_fast_ea_q, is_fast_dcbz_q, is_is_fpu_q;
 logic        is_mflr_q, is_mfctr_q, is_mtlr_q, is_mtctr_q, is_fast_alu_gpr_q, is_rd_busy_need_q, is_pre_exc_pkt_q, is_br_ctr_dec_q;
 logic [2:0]  is_br_fld_q;
-(* dont_merge *) logic rf_held_q;
-(* dont_merge *) logic rf_held_dec_q;
-(* dont_merge *) logic rf_held_op_q;
-(* dont_merge *) logic rf_held_rf_q;
+(* dont_merge, maxfan = 48 *) logic rf_held_q;
+(* dont_merge, maxfan = 48 *) logic rf_held_dec_q;
+(* dont_merge, maxfan = 48 *) logic rf_held_op_q;
+(* dont_merge *)              logic rf_held_rf_q;
 logic        rf_hold_xer_wr_q;
 // 1-Entry RF->IS skid buffer (1-FF ex_ready_to_rf = ~rf_held_q completely severs u_dcache & IS from u_id_rf!)
 logic [IS_W-1:0] rf_hold_vec_q;
@@ -525,7 +525,7 @@ assign       wb_fpr_fwd_v = wb_spr_v_core_q & wb_has_fp_q;
 (* dont_merge *) logic wb_lfs_pend_q;
 (* dont_merge *) logic wb_lfs_rd_q;
 (* dont_merge *) logic wb_lfs_fpu_q;
-logic        wb_stall_fast_q;
+(* dont_merge, maxfan = 48 *) logic wb_stall_fast_q;
 (* dont_merge *) logic wb_stall_dc_q;
 logic        d2_is_mem_v_q;
 logic        d2_non_mem_v_q;
@@ -2057,9 +2057,9 @@ wire d1b_slot_ready   = ~d1b_v | d2_slot_ready;
 wire d1_slot_ready    = ~d1_v  | d1b_slot_ready;
 wire d1_advance       = d1_v & d1b_slot_ready & ~flush_pipe_q;
 
-logic [15:0] d2_en_b;
-logic [15:0] d1b_en_b;
-logic [15:0] d1_en_b;
+(* keep *) logic [15:0] d2_en_b;
+(* keep *) logic [15:0] d1b_en_b;
+(* keep *) logic [15:0] d1_en_b;
 always_comb begin
 	for (int b = 0; b < 16; b++) begin
 		d2_en_b[b]  = ~((d2_v & wb_stall_fast_q) | (d2_is_mem_v_q & ~dc_d2_resp_valid));
@@ -2124,8 +2124,8 @@ wire [5:0] ex_cap_hit_w = {
 };
 
 // 21-bank replicated EX clock enables & 20-bank replicated IS clock enables (1 LUT6 each, <=32 FFs on fop banks!)
-logic [20:0] ex_en_b;
-logic [19:0] is_en_b;
+(* keep *) logic [20:0] ex_en_b;
+(* keep *) logic [19:0] is_en_b;
 always_comb begin
 	for (int b = 0; b < 21; b++)
 		ex_en_b[b] = ex_free2_w | (ex_mem_d1_w & dc_ex_ready) | (ex_fast_hit_w & dc_d2_resp_valid) |
