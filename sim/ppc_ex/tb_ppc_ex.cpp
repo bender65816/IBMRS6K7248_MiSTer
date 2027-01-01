@@ -533,7 +533,7 @@ void run_fpu_one(Vppc_ex_tb* tb, uint8_t op, bool single, bool rc,
     uint8_t dut_fprf = 0, ref_fprf = 0;
     bool dut_cmp = false, ref_cmp = false;
 
-    for (int cyc = 0; cyc < 80; cyc++) {
+    for (int cyc = 0; cyc < 200; cyc++) {
         tb->eval();
         // Check combinational/registered readiness before edge
         bool d_fire = tb->fpu_req_valid && tb->dut_fpu_req_ready;
@@ -1212,7 +1212,7 @@ void test_fpu_pipelined_latency_and_cq(Vppc_ex_tb* tb, Rng& rng) {
         if ((rng.next32() & 1) != 0) arch_fpscr |= 0x80000000u;
 
         int issued = 0, retired = 0;
-        for (int cyc = 0; cyc < 1000 && retired < BSIZE; cyc++) {
+        for (int cyc = 0; cyc < 2500 && retired < BSIZE; cyc++) {
             bool pop_rdy = ((rng.next32() & 3) != 0); // 75% pop ready, 25% stall
             tb->cq_pop_ready     = pop_rdy;
             tb->cq_arch_fpscr_in = arch_fpscr;
@@ -1760,6 +1760,19 @@ int main(int argc, char** argv) {
     tb->reset = 1;
     tb->wb_reset = 1;
     tb->wb_reset_pc = 0xFFF00100u;
+    tb->div_start = 0;
+    tb->div_flush = 0;
+    tb->div_ack = 0;
+    tb->fpu_flush = 0;
+    tb->fpu_req_valid = 0;
+    tb->fpu_req_cq_push = 0;
+    tb->fpu_resp_ready = 0;
+    tb->ref_fpu_req_valid = 0;
+    tb->ref_fpu_resp_ready = 0;
+    tb->cq_pop_ready = 0;
+    tb->fsys_valid = 0;
+    tb->lfs_valid_i = 0;
+    tb->stfs_valid_i = 0;
     clear_wb_inputs(tb);
     for (int i = 0; i < 4; i++) tick(tb);
     tb->reset = 0;

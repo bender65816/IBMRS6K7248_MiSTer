@@ -382,7 +382,7 @@ module ppc604_dcache_vipt #(
 	logic [7:0]            d2_st_dw_be_q;
 	logic [SB_SLOTS-1:0]   d2_sb_pa_hit_q;
 	(* dont_merge, maxfan = 8 *) logic [7:0] d2_sb_any_byte_q;
-	(* maxfan = 12 *) logic d2_sb_sel_slot_q [0:7];
+	(* dont_merge, maxfan = 4 *) logic d2_sb_sel_slot_q [0:7];
 	logic                  d2_resv_match_q;
 	logic                  d2_is_stwcx_q;
 	logic                  d2_is_lwarx_q;
@@ -1430,13 +1430,13 @@ module ppc604_dcache_vipt #(
 		mmu_d_is_ext  = ex_is_ext;
 
 		// Defaults: external buses
-		mem_req    = 1'b0;
-		mem_we     = 1'b0;
-		mem_line   = 1'b1;
-		mem_dcbz   = 1'b0;
-		mem_addr   = {fsm_rpn_q, fsm_req_set_q[6:0], 3'b000};
-		mem_be     = 4'b1111;
-		mem_wdata  = {line_buf_q[0], line_buf_q[1], line_buf_q[2], line_buf_q[3]};
+		mem_req        = 1'b0;
+		mem_we         = 1'b0;
+		mem_line       = 1'b1;
+		mem_dcbz       = 1'b0;
+		mem_addr[11:2] = {fsm_req_set_q[6:0], 3'b000};
+		mem_be         = 4'b1111;
+		mem_wdata      = {line_buf_q[0], line_buf_q[1], line_buf_q[2], line_buf_q[3]};
 
 		icbi_req   = 1'b0;
 		icbi_addr  = {d2_rpn_q, d2_ea_munged_lo_q[11:5]};
@@ -1463,18 +1463,18 @@ module ppc604_dcache_vipt #(
 			end
 
 			state[B_WB_REQ]: begin
-				mem_req   = 1'b1;
-				mem_we    = 1'b1;
-				mem_line  = 1'b1;
-				mem_addr  = {wb_rpn_q, fsm_cur_set_q[6:0], 3'b000};
-				mem_wdata = {line_buf_q[0], line_buf_q[1], line_buf_q[2], line_buf_q[3]};
+				mem_req        = 1'b1;
+				mem_we         = 1'b1;
+				mem_line       = 1'b1;
+				mem_addr[11:2] = {fsm_cur_set_q[6:0], 3'b000};
+				mem_wdata      = {line_buf_q[0], line_buf_q[1], line_buf_q[2], line_buf_q[3]};
 			end
 
 			state[B_FILL_REQ]: begin
-				mem_req   = 1'b1;
-				mem_we    = 1'b0;
-				mem_line  = 1'b1;
-				mem_addr  = {fsm_rpn_q, fsm_req_set_q[6:0], 3'b000};
+				mem_req        = 1'b1;
+				mem_we         = 1'b0;
+				mem_line       = 1'b1;
+				mem_addr[11:2] = {fsm_req_set_q[6:0], 3'b000};
 			end
 
 			state[B_FILL_WR]: begin
@@ -1484,20 +1484,20 @@ module ppc604_dcache_vipt #(
 			end
 
 			state[B_UNC_REQ]: begin
-				mem_req   = 1'b1;
-				mem_we    = 1'b0;
-				mem_line  = 1'b0;
-				mem_addr  = {fsm_rpn_q, fsm_req_set_q[6:0], fsm_sb_dw_q, fsm_unc_lo_q};
-				mem_be    = fsm_unc_lo_q ? fsm_sb_be_q[3:0] : fsm_sb_be_q[7:4];
+				mem_req        = 1'b1;
+				mem_we         = 1'b0;
+				mem_line       = 1'b0;
+				mem_addr[11:2] = {fsm_req_set_q[6:0], fsm_sb_dw_q, fsm_unc_lo_q};
+				mem_be         = fsm_unc_lo_q ? fsm_sb_be_q[3:0] : fsm_sb_be_q[7:4];
 			end
 
 			state[B_SB_UNC_REQ]: begin
-				mem_req   = 1'b1;
-				mem_we    = 1'b1;
-				mem_line  = 1'b0;
-				mem_addr  = {fsm_rpn_q, fsm_req_set_q[6:0], fsm_sb_dw_q, fsm_unc_lo_q};
-				mem_be    = fsm_unc_lo_q ? fsm_sb_be_q[3:0] : fsm_sb_be_q[7:4];
-				mem_wdata = {224'd0, fsm_unc_lo_q ? sb_head_data_c[31:0] : sb_head_data_c[63:32]};
+				mem_req        = 1'b1;
+				mem_we         = 1'b1;
+				mem_line       = 1'b0;
+				mem_addr[11:2] = {fsm_req_set_q[6:0], fsm_sb_dw_q, fsm_unc_lo_q};
+				mem_be         = fsm_unc_lo_q ? fsm_sb_be_q[3:0] : fsm_sb_be_q[7:4];
+				mem_wdata      = {224'd0, fsm_unc_lo_q ? sb_head_data_c[31:0] : sb_head_data_c[63:32]};
 			end
 
 			state[B_FSM_WR]: begin
@@ -1519,17 +1519,19 @@ module ppc604_dcache_vipt #(
 			end
 
 			state[B_PTW_MEM]: begin
-				mem_req   = 1'b1;
-				mem_we    = ptw_we;
-				mem_line  = 1'b0;
-				mem_addr  = ptw_addr;
-				mem_be    = ptw_be;
-				mem_wdata = {224'd0, ptw_wdata};
+				mem_req        = 1'b1;
+				mem_we         = ptw_we;
+				mem_line       = 1'b0;
+				mem_addr[11:2] = ptw_addr[11:2];
+				mem_be         = ptw_be;
+				mem_wdata      = {224'd0, ptw_wdata};
 			end
 
 			default: begin
 			end
 		endcase
+
+		mem_addr[31:12] = state[B_WB_REQ] ? wb_rpn_q : (state[B_PTW_MEM] ? ptw_addr[31:12] : fsm_rpn_q);
 	end
 
 	// Any tag write that invalidates or installs a new line unpins matching Store Buffer / Pass-0 ways

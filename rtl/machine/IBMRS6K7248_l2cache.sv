@@ -466,12 +466,14 @@ always_comb begin
 	end
 end
 
-// Stage-1 parallel per-bank offset adders + one-hot priority select (<= 4 LUT levels)
+// Stage-1 pre-muxed bank parameters + single 6-bit subtractor and 8-bit adder
 logic       s1_ram_hit;
 logic [7:0] s1_ram_mb;
 
 always_comb begin
 	logic [7:0] win;
+	logic [5:0] win_start, win_mn, win_boff;
+	logic [7:0] win_base;
 	win[0] = dec_bhit_q[0];
 	win[1] = dec_bhit_q[1] & ~dec_bhit_q[0];
 	win[2] = dec_bhit_q[2] & ~(|dec_bhit_q[1:0]);
@@ -482,16 +484,18 @@ always_comb begin
 	win[7] = dec_bhit_q[7] & ~(|dec_bhit_q[6:0]);
 
 	s1_ram_hit = |dec_bhit_q;
-	s1_ram_mb  = '0;
+	win_start  = '0;
+	win_mn     = '0;
+	win_base   = '0;
 	for (int n = 0; n < 8; n++) begin
 		logic [5:0] mn;
-		logic [5:0] boff_n;
-		logic [7:0] mb_n;
 		mn        = bk_huge[n] ? 6'h3F : (bk_big[n] ? 6'h1F : 6'h07);
-		boff_n    = (r_addr[25:20] - bank_start[10 * n +: 6]) & mn;
-		mb_n      = bk_base[8 * n +: 8] + {2'd0, boff_n};
-		s1_ram_mb = s1_ram_mb | ({8{win[n]}} & mb_n);
+		win_start |= {6{win[n]}} & bank_start[10 * n +: 6];
+		win_mn    |= {6{win[n]}} & mn;
+		win_base  |= {8{win[n]}} & bk_base[8 * n +: 8];
 	end
+	win_boff  = (r_addr[25:20] - win_start) & win_mn;
+	s1_ram_mb = s1_ram_hit ? (win_base + {2'd0, win_boff}) : 8'd0;
 end
 
 // Shallow tag compare & victim way select in S_TAG (<= 4 LUT levels; victim dirty checked in S_WB_RD0)

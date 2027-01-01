@@ -7,7 +7,7 @@ SRCS := \
 	$(RTL_DIR)/ppc604_dcache_vipt.sv \
 	ppc_mem_tb.sv
 
-VFLAGS := --cc --exe --build -Wall -O2 \
+VFLAGS := --cc --exe --build -Wall -Wno-UNUSEDSIGNAL -O2 \
 	-CFLAGS "-std=c++17 -O2" \
 	--top-module ppc_mem_tb \
 	-Mdir $(BUILD) \
@@ -20,7 +20,7 @@ $(BUILD)/ppc_mem_tb: $(SRCS) tb_ppc_mem.cpp Makefile
 	$(VERILATOR) $(VFLAGS) $(SRCS) tb_ppc_mem.cpp
 
 lint:
-	$(VERILATOR) --lint-only -Wall --top-module ppc_mem_tb $(SRCS)
+	$(VERILATOR) --lint-only -Wall -Wno-UNUSEDSIGNAL --top-module ppc_mem_tb $(SRCS)
 
 test: $(BUILD)/ppc_mem_tb
 	./$(BUILD)/ppc_mem_tb

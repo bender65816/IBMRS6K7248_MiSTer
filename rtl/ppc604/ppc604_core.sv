@@ -1448,8 +1448,12 @@ wire is_fast_cmp_d    = is_alu_op_raw & (is_dec.ic.alu_op == ALU_CMP);
 // Shared 32-bit adder (ADD/SUB/CMP/memory AGU EA), OV, CA
 wire        is_add_inv_a = is_alu_op_raw & is_dec.ic.inv_a;
 wire [31:0] is_add_a     = is_add_inv_a ? ~is_op_a : is_op_a;
-wire        is_add_ci    = is_alu_op_raw & ((is_dec.ic.cin == CIN_ONE) | ((is_dec.ic.cin == CIN_CA) & is_ca_in));
-wire [32:0] is_add_sum   = {1'b0, is_add_a} + {1'b0, is_op_b} + {32'd0, is_add_ci};
+wire        is_add_ci     = is_alu_op_raw & ((is_dec.ic.cin == CIN_ONE) | ((is_dec.ic.cin == CIN_CA) & is_ca_in));
+wire [17:0] is_add_lo_raw = {1'b0, is_add_a[15:0], 1'b1} + {1'b0, is_op_b[15:0], is_add_ci};
+wire [16:0] is_add_hi_c0  = {1'b0, is_add_a[31:16]} + {1'b0, is_op_b[31:16]};
+wire [17:0] is_add_hi_c1r = {1'b0, is_add_a[31:16], 1'b1} + {1'b0, is_op_b[31:16], 1'b1};
+wire [16:0] is_add_hi     = is_add_lo_raw[17] ? is_add_hi_c1r[17:1] : is_add_hi_c0;
+wire [32:0] is_add_sum    = {is_add_hi, is_add_lo_raw[16:1]};
 wire [31:0] is_add_or_ea = {is_add_sum[31:5], is_fast_dcbz_q ? 5'd0 : is_add_sum[4:0]};
 wire        is_add_ov    = (is_add_a[31] == is_op_b[31]) & (is_add_sum[31] != is_add_a[31]);
 
@@ -3001,6 +3005,30 @@ wire d2_hits_wb_bank_w = (d2_q.rd_we & ~d2_q.rd_is_fp & (d2_q.rd[0] == wb_q.upd_
                          (d2_q.upd_we & (d2_q.upd_ra[0] == wb_q.upd_ra[0]));
 wire d2_next_sp_hold_w = wb_commit_fast & wb_same_parity_dual_q & d2_hits_wb_bank_w & ~d2_next_cq_hold_w & ~d2_next_lfs_w;
 
+wire d2_sync_nonmem_w    = d2_q.iabr_hit | d2_q.isi | d2_q.ill | d2_q.spr_ill |
+                           d2_q.fp_unavail | d2_q.is_sc_raw | d2_q.trap | (d2_q.priv & wb_msr[MSR_PR]);
+wire d2_stall_base_ff_w  = (fpu_cq_has_ops_q & ~d2_pre_cq_q & (d2_sync_nonmem_w | d2_q.sys_refetch_raw)) |
+                           (wb_commit_fast & wb_same_parity_dual_q & d2_hits_wb_bank_w);
+wire d2_stall_e0_ff_w    = ~flush_pipe_q & (d2_stall_base_ff_w | (d2_q.is_mem & d2_q.is_mem_rd & d2_q.is_fsgl));
+wire d2_stall_e1_ff_w    = ~flush_pipe_q & (d2_stall_base_ff_w | (fpu_cq_has_ops_q & ~d2_pre_cq_q & d2_q.is_mem));
+wire wb_hold_keep_ff_w   = ~flush_pipe_q & (wb_cq_hold_q ? fpu_cq_has_ops_q :
+                           (wb_lfs_pend_q ? (wb_lfs_is_den & ~((lfs_st == 2'd2) & lfs_valid_o)) : 1'b0));
+(* keep *) wire wb_stall_r0_ff_w    = wb_hold_q ? wb_hold_keep_ff_w : (d2_non_mem_dc_q & ~flush_pipe_q & d2_stall_base_ff_w);
+(* keep *) wire wb_stall_r1_e0_ff_w = wb_hold_q ? wb_hold_keep_ff_w : (d2_v & d2_stall_e0_ff_w);
+(* keep *) wire wb_stall_r1_e1_ff_w = wb_hold_q ? wb_hold_keep_ff_w : (d2_v & d2_stall_e1_ff_w);
+wire wb_stall_next_w     = ~dc_d2_resp_valid ? wb_stall_r0_ff_w :
+                           (dc_d2_exc_valid  ? wb_stall_r1_e1_ff_w : wb_stall_r1_e0_ff_w);
+
+always_ff @(posedge clk) begin
+	if (reset) begin
+		wb_stall_fast_q <= 1'b0;
+		wb_stall_dc_q   <= 1'b0;
+	end else begin
+		wb_stall_fast_q <= wb_stall_next_w;
+		wb_stall_dc_q   <= wb_stall_next_w;
+	end
+end
+
 pipe_op_t d1_to_d1b_w;
 always_comb begin
 	d1_to_d1b_w                 = d1_q;
@@ -3359,8 +3387,6 @@ always_ff @(posedge clk) begin
 		wb_lfs_pend_q       <= 1'b0;
 		wb_lfs_rd_q         <= 1'b0;
 		wb_lfs_fpu_q        <= 1'b0;
-		wb_stall_fast_q     <= 1'b0;
-		wb_stall_dc_q       <= 1'b0;
 		d2_is_mem_v_q       <= 1'b0;
 		d2_non_mem_v_q      <= 1'b0;
 		d2_is_mem_dc_q      <= 1'b0;
@@ -3599,8 +3625,6 @@ always_ff @(posedge clk) begin
 			wb_lfs_fpu_q        <= 1'b0;
 			wb_cq_hold_q        <= 1'b0;
 			wb_sp_hold_q        <= 1'b0;
-			wb_stall_fast_q     <= 1'b0;
-			wb_stall_dc_q       <= 1'b0;
 			lfs_st              <= 2'd0;
 			mul_st              <= 2'd0;
 			div_st              <= 1'b0;
@@ -3637,8 +3661,6 @@ always_ff @(posedge clk) begin
 			if (wb_cq_hold_q) begin
 				if (~fpu_cq_has_ops_q) begin
 					wb_cq_hold_q    <= 1'b0;
-					wb_stall_fast_q <= 1'b0;
-					wb_stall_dc_q   <= 1'b0;
 					wb_spr_v_q      <= 1'b1;
 					wb_spr_v_core_q <= 1'b1;
 				end
@@ -3647,8 +3669,6 @@ always_ff @(posedge clk) begin
 					wb_lfs_pend_q   <= 1'b0;
 					wb_lfs_rd_q     <= 1'b0;
 					wb_lfs_fpu_q    <= 1'b0;
-					wb_stall_fast_q <= 1'b0;
-					wb_stall_dc_q   <= 1'b0;
 					wb_spr_v_q      <= 1'b1;
 					wb_spr_v_core_q <= 1'b1;
 					lfs_st          <= 2'd0;
@@ -3660,16 +3680,12 @@ always_ff @(posedge clk) begin
 					wb_lfs_pend_q   <= 1'b0;
 					wb_lfs_rd_q     <= 1'b0;
 					wb_lfs_fpu_q    <= 1'b0;
-					wb_stall_fast_q <= 1'b0;
-					wb_stall_dc_q   <= 1'b0;
 					wb_spr_v_q      <= 1'b1;
 					wb_spr_v_core_q <= 1'b1;
 					lfs_st          <= 2'd0;
 				end
 			end else if (wb_sp_hold_q) begin
 				wb_sp_hold_q    <= 1'b0;
-				wb_stall_fast_q <= 1'b0;
-				wb_stall_dc_q   <= 1'b0;
 				wb_spr_v_q      <= 1'b1;
 				wb_spr_v_core_q <= 1'b1;
 			end else if (d2_advance) begin
@@ -3678,8 +3694,6 @@ always_ff @(posedge clk) begin
 				wb_lfs_rd_q     <= d2_next_lfs_w;
 				wb_lfs_fpu_q    <= d2_next_lfs_w;
 				wb_sp_hold_q    <= d2_next_sp_hold_w;
-				wb_stall_fast_q <= d2_next_cq_hold_w | d2_next_lfs_w | d2_next_sp_hold_w;
-				wb_stall_dc_q   <= d2_next_cq_hold_w | d2_next_lfs_w | d2_next_sp_hold_w;
 				wb_spr_v_q      <= ~d2_next_cq_hold_w & ~d2_next_lfs_w & ~d2_next_sp_hold_w;
 				wb_spr_v_core_q <= ~d2_next_cq_hold_w & ~d2_next_lfs_w & ~d2_next_sp_hold_w;
 				lfs_st          <= 2'd0;
@@ -3691,8 +3705,6 @@ always_ff @(posedge clk) begin
 				wb_lfs_pend_q    <= 1'b0;
 				wb_lfs_rd_q      <= 1'b0;
 				wb_lfs_fpu_q     <= 1'b0;
-				wb_stall_fast_q  <= 1'b0;
-				wb_stall_dc_q    <= 1'b0;
 				lfs_st           <= 2'd0;
 			end
 
