@@ -600,8 +600,8 @@ module ppc604_if_vipt
 	wire s1_f0_a  = ~btb_meta_ram0.fold | (ic_enable & (btb_meta_ram0.fold_ir == s1_ir) & (btb_meta_ram0.fold_le == s1_le));
 	wire s1_f0_b  = ~btb_meta_ram0.fold | (btb_meta_ram0.fold_ep[1:0] == fold_epoch[1:0]);
 	wire s1_f0_c  = ~btb_meta_ram0.fold | (btb_meta_ram0.fold_ep[3:2] == fold_epoch[3:2]);
-	wire s1_h0_p0 = s1_t0_g0 & s1_t0_g1 & s1_t0_g2 & s1_t0_g3 & s1_t0_g4 & s1_btb_en_ok;
-	wire s1_h0_p1 = s1_t0_g5 & s1_t0_g6 & s1_f0_a & s1_f0_b & s1_f0_c;
+	(* keep *) wire s1_h0_p0 = s1_t0_g0 & s1_t0_g1 & s1_t0_g2 & s1_t0_g3 & s1_t0_g4 & s1_btb_en_ok;
+	(* keep *) wire s1_h0_p1 = s1_t0_g5 & s1_t0_g6 & s1_f0_a & s1_f0_b & s1_f0_c;
 
 	wire s1_t1_g0 = (btb_meta_ram1.tag[2:0]   == s1_pc_w[14:12]);
 	wire s1_t1_g1 = (btb_meta_ram1.tag[5:3]   == s1_pc_w[17:15]);
@@ -613,11 +613,13 @@ module ppc604_if_vipt
 	wire s1_f1_a  = ~btb_meta_ram1.fold | (ic_enable & (btb_meta_ram1.fold_ir == s1_ir) & (btb_meta_ram1.fold_le == s1_le));
 	wire s1_f1_b  = ~btb_meta_ram1.fold | (btb_meta_ram1.fold_ep[1:0] == fold_epoch[1:0]);
 	wire s1_f1_c  = ~btb_meta_ram1.fold | (btb_meta_ram1.fold_ep[3:2] == fold_epoch[3:2]);
-	wire s1_h1_p0 = s1_t1_g0 & s1_t1_g1 & s1_t1_g2 & s1_t1_g3 & s1_t1_g4 & s1_btb_en_ok;
-	wire s1_h1_p1 = s1_t1_g5 & s1_t1_g6 & s1_f1_a & s1_f1_b & s1_f1_c;
+	(* keep *) wire s1_h1_p0 = s1_t1_g0 & s1_t1_g1 & s1_t1_g2 & s1_t1_g3 & s1_t1_g4 & s1_btb_en_ok;
+	(* keep *) wire s1_h1_p1 = s1_t1_g5 & s1_t1_g6 & s1_f1_a & s1_f1_b & s1_f1_c;
 
-	wire        s1_hit0_raw    = s1_h0_p0 & s1_h0_p1;
-	wire        s1_hit1_raw    = s1_h1_p0 & s1_h1_p1;
+	(* keep *) wire [1:0] s1_hit0_k = {2{s1_h0_p0 & s1_h0_p1}};
+	(* keep *) wire [1:0] s1_hit1_k = {2{s1_h1_p0 & s1_h1_p1}};
+	wire        s1_hit0_raw    = s1_hit0_k[0];
+	wire        s1_hit1_raw    = s1_hit1_k[0];
 	wire        s1_ras_ok_c    = ~ras_sync_q & ~ras_if2_call_q & ~ras_if2_ret_q & ras_nonempty;
 	wire        s1_jmp0_c      = ~btb_meta_ram0.itt & (~btb_meta_ram0.ret | s1_ras_ok_c) &
 	                             (btb_meta_ram0.count[1] | btb_meta_ram0.cf);
@@ -909,6 +911,21 @@ module ppc604_if_vipt
 	end
 	wire [31:0] pc_next_nostall = s1_do_jump_ns_c ? s1_tpc_c : pc_non_s1_ns;
 	wire [31:0] pc_next_stall   = pc_non_s1_st;
+	wire        s1_can_jump_w   = ~reset & ~redir_valid & (ic_state == IC_PIPE) & ~if2_stall &
+	                              ~(if2_valid & (if2_fast_isi | if2_need_fixup)) & s1_valid;
+	wire [31:0] pc_base_no_s1   = if2_stall ? pc_non_s1_st : pc_non_s1_ns;
+	(* keep *) wire [31:0] pc_s1_h0_w = (s1_can_jump_w & s1_fix0_c)     ? s1_fpc0_c : pc_base_no_s1;
+	(* keep *) wire [31:0] pc_s1_h1_w = (s1_can_jump_w & s1_fix1_c)     ? s1_fpc1_c : pc_base_no_s1;
+	(* keep *) wire [31:0] pc_s1_hm_w = (s1_can_jump_w & s1_ubtb_hit_q) ? s1_pc4_c  : pc_base_no_s1;
+	wire [31:0] pc_next_cof_w;
+	genvar g_pcf;
+	generate
+		for (g_pcf = 0; g_pcf < 32; g_pcf++) begin : g_pc_next_cof
+			wire h0 = s1_hit0_k[g_pcf >> 4];
+			wire h1 = s1_hit1_k[g_pcf >> 4];
+			assign pc_next_cof_w[g_pcf] = h0 ? pc_s1_h0_w[g_pcf] : (h1 ? pc_s1_h1_w[g_pcf] : pc_s1_hm_w[g_pcf]);
+		end
+	endgenerate
 
 	always_ff @(posedge clk) begin
 		if (reset | redir_valid) begin
@@ -1283,8 +1300,8 @@ module ppc604_if_vipt
 			fq_count <= 2'd0;
 		end
 
-		// Next PC update (outer 2:1 if2_stall mux directly to pc_f.D with ENA=VCC)
-		pc_f <= if2_stall ? pc_next_stall : pc_next_nostall;
+		// Next PC update (1-LUT5 Shannon cofactor on s1_hit0_k/s1_hit1_k directly at pc_f.D with ENA=VCC)
+		pc_f <= pc_next_cof_w;
 
 		// 2-entry fully-associative IF1 uBTB training in s2 (100% pure FF-to-FF; ZERO s1 M10K path!)
 		if (reset | btb_sweep | fold_wrap | s1_ep_inc) begin
@@ -1649,6 +1666,9 @@ module ppc604_if_vipt
 				$fatal(1, "ppc604_if_vipt: ras_top_q stale (%08x vs %08x, sync=%0b)",
 				       {ras_top_q, 2'b00}, {ras_speculative[ras_stop], 2'b00}, ras_sync_q);
 		end
+		if (pc_next_cof_w != (if2_stall ? pc_next_stall : pc_next_nostall))
+			$fatal(1, "ppc604_if_vipt: pc_next_cof_w mismatch (%08x vs %08x)",
+			       pc_next_cof_w, (if2_stall ? pc_next_stall : pc_next_nostall));
 		if (~reset) begin
 			if (btb_hit0 & btb_hit1)
 				$fatal(1, "ppc604_if_vipt: simultaneous btb_hit0 and btb_hit1");

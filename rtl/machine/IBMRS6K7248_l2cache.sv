@@ -115,25 +115,32 @@ module IBMRS6K7248_l2_bhit
 	output logic [7:0]   s0_bhit
 );
 
-logic [7:0] snp_bhit_w, dma_bhit_w, cpu_bhit_w;
+wire [31:20] non_cpu_hi = snp_l2_ready ? snp_addr_hi : {1'b0, dma_addr_hi};
+logic [7:0]  nc_bhit_w, cpu_bhit_w, _unused_bhit_w;
 
 always_comb begin
 	for (int n = 0; n < 8; n++) begin
-		logic [9:0] st_n;
-		logic [9:0] ed_n;
-		logic       en_n;
-		st_n          = bank_start[10 * n +: 10];
-		ed_n          = bank_end[10 * n +: 10];
-		en_n          = bank_en[n] && bk_dram[n];
-		snp_bhit_w[n] = en_n && (snp_addr_hi[31:30] == 2'b00) &&
-		                (snp_addr_hi[29:20] >= st_n) && (snp_addr_hi[29:20] <= ed_n);
-		dma_bhit_w[n] = en_n && (dma_addr_hi[30] == 1'b0) &&
-		                (dma_addr_hi[29:20] >= st_n) && (dma_addr_hi[29:20] <= ed_n);
-		cpu_bhit_w[n] = en_n && (c_addr_hi[31:30] == 2'b00) &&
-		                (c_addr_hi[29:20] >= st_n) && (c_addr_hi[29:20] <= ed_n);
+		logic [9:0]  st_n;
+		logic [9:0]  ed_n;
+		logic        en_n;
+		logic [10:0] nc_ge, nc_le, c_ge, c_le;
+		st_n              = bank_start[10 * n +: 10];
+		ed_n              = bank_end[10 * n +: 10];
+		en_n              = bank_en[n] && bk_dram[n];
+		nc_ge             = {1'b0, non_cpu_hi[29:20]} - {1'b0, st_n};
+		nc_le             = {1'b0, ed_n}              - {1'b0, non_cpu_hi[29:20]};
+		c_ge              = {1'b0, c_addr_hi[29:20]}  - {1'b0, st_n};
+		c_le              = {1'b0, ed_n}              - {1'b0, c_addr_hi[29:20]};
+		nc_bhit_w[n]      = en_n && (non_cpu_hi[31:30] == 2'b00) && !nc_ge[10] && !nc_le[10];
+		cpu_bhit_w[n]     = en_n && (c_addr_hi[31:30]  == 2'b00) && !c_ge[10]  && !c_le[10];
+		_unused_bhit_w[n] = &{1'b0, nc_ge[9:0], nc_le[9:0], c_ge[9:0], c_le[9:0]};
 	end
-	s0_bhit = snp_l2_ready ? snp_bhit_w : (can_take_dma ? dma_bhit_w : cpu_bhit_w);
 end
+
+wire _unused_bhit_ok = &_unused_bhit_w;
+(* keep *) wire [7:0] nc_bhit_k  = nc_bhit_w;
+(* keep *) wire [7:0] cpu_bhit_k = cpu_bhit_w;
+assign s0_bhit = (snp_l2_ready || can_take_dma) ? nc_bhit_k : cpu_bhit_k;
 
 endmodule
 /* verilator lint_on DECLFILENAME */
@@ -308,7 +315,8 @@ logic [DADDRW-1:0] data_waddr_q;
 (* preserve, dont_merge *) logic [DADDRW-1:0] data_waddr_m10k_q [WAYS][2];
 logic [WAYS-1:0]      data_way_we_q;
 logic [15:0]          data_bwe_q;
-logic [127:0]         data_wd_q;
+(* preserve, dont_merge *) logic [127:0] data_wd_w01_q;
+(* preserve, dont_merge *) logic [127:0] data_wd_w23_q;
 logic [127:0]         data_q [WAYS];
 
 genvar gw, gb;
@@ -329,7 +337,7 @@ generate
 				.q     (data_q[gw][8 * gb +: 8]),
 				.we    (data_way_we_q[gw] && data_bwe_q[gb]),
 				.waddr (data_waddr_m10k_q[gw][gb >> 3]),
-				.d     (data_wd_q[8 * gb +: 8])
+				.d     ((gw < 2) ? data_wd_w01_q[8 * gb +: 8] : data_wd_w23_q[8 * gb +: 8])
 			);
 		end
 	end
@@ -609,24 +617,44 @@ assign dma_rdata = dma_err ? 64'hFFFF_FFFF_FFFF_FFFF
 assign io_wdata     = {c_wdata[255:32], io_word_q};
 assign fb_bus_wdata = r_dcbz ? 32'd0 : r_word_q;
 
-// Unconditional clock-enable-free 4:1 M10K data write register (128 6-LUTs, 0 logic levels to M10K)
+// Unconditional clock-enable-free 4:1 M10K data write registers split per 2-way half (0 logic levels to M10K)
 wire [1:0] data_wd_sel = (state == S_FILL_WR0) ? 2'd2 :
                          (state == S_FILL_WR1) ? 2'd3 :
                          (((state == S_WR_H1) && !r_dcbz) || (state == S_WB_CAP1)) ? 2'd1 : 2'd0;
+
+logic [127:0] data_wd_mux_w01_c, data_wd_mux_w23_c;
+always_comb begin
+	case (data_wd_sel)
+		2'd0: begin
+			data_wd_mux_w01_c = cdc_wdata[255:128];
+			data_wd_mux_w23_c = cdc_wdata[255:128];
+		end
+		2'd1: begin
+			data_wd_mux_w01_c = cdc_wdata[127:0];
+			data_wd_mux_w23_c = cdc_wdata[127:0];
+		end
+		2'd2: begin
+			data_wd_mux_w01_c = m_cdc_rdata[255:128];
+			data_wd_mux_w23_c = m_cdc_rdata[255:128];
+		end
+		default: begin
+			data_wd_mux_w01_c = m_cdc_rdata[127:0];
+			data_wd_mux_w23_c = m_cdc_rdata[127:0];
+		end
+	endcase
+end
+(* keep *) wire [127:0] data_wd_w01_d = data_wd_mux_w01_c;
+(* keep *) wire [127:0] data_wd_w23_d = data_wd_mux_w23_c;
 
 wire tag_waddr_use_init = (state == S_INIT) || (state == S_INVAL_SWEEP) ||
                           (state == S_WB_MEM) || (state == S_FLUSH_WAY);
 wire tag_waddr_use_wb   = (state == S_WB_CAP1);
 
 always_ff @(posedge clk) begin
-	tag_waddr_q <= tag_waddr_use_init ? init_idx :
-	               tag_waddr_use_wb   ? wb_set   : r_set;
-	case (data_wd_sel)
-		2'd0: data_wd_q <= cdc_wdata[255:128];
-		2'd1: data_wd_q <= cdc_wdata[127:0];
-		2'd2: data_wd_q <= m_cdc_rdata[255:128];
-		2'd3: data_wd_q <= m_cdc_rdata[127:0];
-	endcase
+	tag_waddr_q   <= tag_waddr_use_init ? init_idx :
+	                 tag_waddr_use_wb   ? wb_set   : r_set;
+	data_wd_w01_q <= data_wd_w01_d;
+	data_wd_w23_q <= data_wd_w23_d;
 end
 
 // RDW-safe M10K tag read-address steering (<= 3 LUT levels, zero paths from u_tag.q or cdc_busy)
@@ -1613,6 +1641,8 @@ always_ff @(posedge clk) begin
 			$fatal(1, "IBMRS6K7248_l2cache: s1_ram_mb mismatch got=%02x exp=%02x", s1_ram_mb, sim_s1_mb);
 		if (c_ack_cpu_q != c_ack_int_q)
 			$fatal(1, "IBMRS6K7248_l2cache: c_ack_cpu_q != c_ack_int_q");
+		if (data_wd_w01_q != data_wd_w23_q)
+			$fatal(1, "IBMRS6K7248_l2cache: data_wd_w01_q != data_wd_w23_q");
 		for (int w = 0; w < WAYS; w++) begin
 			for (int h = 0; h < 2; h++) begin
 				if (data_raddr_m10k_q[w][h] != data_raddr_q)

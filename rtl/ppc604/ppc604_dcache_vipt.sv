@@ -59,6 +59,29 @@ module ppc604_d2_sb_byte_mux (
 		m_byte_3 = out_b[3];
 	end
 endmodule
+
+module ppc604_dc_ex_ok (
+	input  wire        idle,
+	input  wire        saved_empty,
+	input  wire        d1b_valid,
+	input  wire        d1b_stale,
+	input  wire        d1a_valid,
+	input  wire        d1a_stale,
+	input  wire        ptw_req,
+	input  wire        hid0_dcfi,
+	input  wire        dcfi_pend,
+	input  wire        sb_any_other_comm,
+	input  wire        sb_has_comm,
+	input  wire [1:0]  sb_count,
+	input  wire        d2_valid,
+	input  wire        d2_pass2,
+	output wire        ex_local_ok
+);
+	(* keep *) wire sb_full_bp = sb_has_comm & (sb_count[1] | (d2_valid & d2_pass2 & sb_count[0]));
+	(* keep *) wire no_urg     = ~ptw_req & ~hid0_dcfi & ~dcfi_pend & ~sb_any_other_comm;
+	(* keep *) wire pipe_ok    = idle & saved_empty & ~(d1b_valid & d1b_stale) & ~(d1a_valid & d1a_stale);
+	assign ex_local_ok         = pipe_ok & no_urg & ~sb_full_bp;
+endmodule
 /* verilator lint_on DECLFILENAME */
 
 module ppc604_dcache_vipt #(
@@ -367,6 +390,7 @@ module ppc604_dcache_vipt #(
 
 	// 2-entry non-shifting FIFO for younger D1B/D1A ops set aside when D2/D1B borrows D1A
 	logic [1:0]            saved_cnt_q;
+	logic                  saved_empty_q;
 	logic                  saved_head_q;
 	req_op_t               saved_op_q [0:1];
 	req_op_t saved_head_op;
@@ -517,6 +541,7 @@ module ppc604_dcache_vipt #(
 	logic                  pf_pend_q;
 	logic [19:0]           pf_rpn_q;
 	logic [7:0]            pf_set_q;
+	(* preserve, dont_merge *) logic [31:20] fsm_mem_hi_q;
 
 	// Cache & Coherency Controller FSM: Explicit 27-bit One-Hot (0-LUT state decode, 2-LUT transitions)
 	localparam int B_SWEEP       = 0;
@@ -1280,14 +1305,27 @@ module ppc604_dcache_vipt #(
 	wire sb_drain_to_fsm_wr = state[B_IDLE] & sb_head_comm_cache & sb_bg_blocked_c & ~wb_store_commit & ~d2_step_pass2 &
 	                          (urgent_bg |
 	                           (d1b_valid_q & d1b_stale_q) | (~d1b_valid_q & d1a_valid_q & d1a_stale_q) |
-	                           (saved_cnt_q != 2'd0) | (d2_valid_q & d2_need_fsm & ~wb_flush));
+	                           ~saved_empty_q | (d2_valid_q & d2_need_fsm & ~wb_flush));
 
-	// 2-LUT ex_ready with late cross-module snoop_req & wb_flush isolated at the final 1-LUT6!
-	wire ex_urg_nosnp_c = ptw_req | hid0_dcfi | dcfi_pend_q | sb_full_backpressure | sb_any_other_comm_q;
-	(* keep *) wire ex_local_ok_c =
-		state[B_IDLE] & (saved_cnt_q == 2'd0) &
-		~(d1b_valid_q & d1b_stale_q) &
-		~(d1a_valid_q & d1a_stale_q) & ~ex_urg_nosnp_c;
+	// 2-LUT ex_ready isolated in ppc604_dc_ex_ok with registered snoop_req & wb_flush at the final 1-LUT6!
+	wire ex_local_ok_c;
+	ppc604_dc_ex_ok u_dc_ex_ok (
+		.idle              (state[B_IDLE]),
+		.saved_empty       (saved_empty_q),
+		.d1b_valid         (d1b_valid_q),
+		.d1b_stale         (d1b_stale_q),
+		.d1a_valid         (d1a_valid_q),
+		.d1a_stale         (d1a_stale_q),
+		.ptw_req           (ptw_req),
+		.hid0_dcfi         (hid0_dcfi),
+		.dcfi_pend         (dcfi_pend_q),
+		.sb_any_other_comm (sb_any_other_comm_q),
+		.sb_has_comm       (sb_has_comm_q),
+		.sb_count          (sb_count),
+		.d2_valid          (d2_valid_q),
+		.d2_pass2          (d2_pass2_q),
+		.ex_local_ok       (ex_local_ok_c)
+	);
 	wire d2_noblk_h1_c    = ~d2_valid_q | (wb_ready & (d2_fast_imm_q | (~d2_non_spec_blk & d2_body_h1)));
 	wire d2_noblk_h0_c    = ~d2_valid_q | (wb_ready & (d2_fast_imm_q | (~d2_non_spec_blk & d2_body_h0)));
 	assign ex_ready_noblk = ex_local_ok_c & ~snoop_req & ~wb_flush;
@@ -1321,7 +1359,7 @@ module ppc604_dcache_vipt #(
 	wire d1b_do_relaunch   = idle_relaunch_win & d1b_valid_q & d1b_stale_q;
 	wire d1a_do_relaunch   = idle_relaunch_win & ~d1b_valid_q & d1a_valid_q & d1a_stale_q;
 	wire d1_restore_saved  = idle_relaunch_win & ~d1b_valid_q & ~d1a_valid_q &
-	                         ~wb_store_commit & (saved_cnt_q != 2'd0);
+	                         ~wb_store_commit & ~saved_empty_q;
 
 	wire do_pop_fsm_c  = (state[B_FILL_WR] & (fsm_beat_q == 2'd3) & (fsm_owner_q == 2'd1)) |
 	                     (state[B_FSM_WR] & fsm_sb_pop_q) |
@@ -1606,7 +1644,8 @@ module ppc604_dcache_vipt #(
 			end
 		endcase
 
-		mem_addr[31:12] = state[B_WB_REQ] ? wb_rpn_q : (state[B_PTW_MEM] ? ptw_addr[31:12] : fsm_rpn_q);
+		mem_addr[31:20] = fsm_mem_hi_q;
+		mem_addr[19:12] = state[B_WB_REQ] ? wb_rpn_q[7:0] : (state[B_PTW_MEM] ? ptw_addr[19:12] : fsm_rpn_q[7:0]);
 	end
 
 	// Any tag write that invalidates or installs a new line unpins matching Store Buffer / Pass-0 ways
@@ -1845,7 +1884,7 @@ module ppc604_dcache_vipt #(
 			assign d1a_op_we_bank[gw] = d2_eff_hit_fast ? d1a_we_h1 : d1a_we_h0;
 			assign d1a_sel_d2_b[gw]   = d2_valid_q & (state[B_D1_RELAUNCH] | (state[B_IDLE] & d2_p2_cand_q));
 			assign d1a_sel_d1b_b[gw]  = d1b_valid_q & d1b_stale_q;
-			assign d1a_sel_sav_b[gw]  = (saved_cnt_q != 2'd0);
+			assign d1a_sel_sav_b[gw]  = ~saved_empty_q;
 		end
 	endgenerate
 
@@ -2267,8 +2306,10 @@ module ppc604_dcache_vipt #(
 
 		// Reset-free FSM state-return, working address, and writeback RPN latches
 		// (Unconditional in S_IDLE so d2_step_pass2 / sb_drain_to_fsm_wr never gate 36 address FFs!)
+		fsm_mem_hi_q <= fsm_rpn_q[19:8];
 		unique case (1'b1)
 			state[B_IDLE]: begin
+				fsm_mem_hi_q     <= sb_head_comm_other ? sb_head_rpn_c[19:8] : d2_rpn_q[19:8];
 				fsm_next_state_q <= S_IDLE;
 				fsm_sb_dw_q      <= sb_head_comm_other ? sb_head_dw_c : d2_ea_munged_lo_q[4:3];
 				fsm_sb_be_q      <= sb_head_comm_other ? sb_head_be_c : d2_st_dw_be;
@@ -2330,7 +2371,11 @@ module ppc604_dcache_vipt #(
 					fsm_cur_set_q <= fsm_req_set_q;
 				end
 			end
+			state[B_WB_RD]: begin
+				fsm_mem_hi_q <= wb_rpn_q[19:8];
+			end
 			state[B_WB_REQ]: begin
+				fsm_mem_hi_q <= mem_ack ? fsm_rpn_q[19:8] : wb_rpn_q[19:8];
 				if (mem_ack) begin
 					wb_rpn_q <= fsm_d2_vic_rpn_q;
 					if (fsm_owner_q == 2'd2) begin
@@ -2370,6 +2415,7 @@ module ppc604_dcache_vipt #(
 			end
 			state[B_PTW_LOOK]: fsm_tag_ret_state_q <= S_PTW_RES;
 			state[B_PTW_RES]: begin
+				fsm_mem_hi_q <= ptw_addr[31:20];
 				if (hid0_dce & fsm_tag_any_hit) begin
 					fsm_next_state_q <= S_IDLE;
 				end else if (hid0_dce & fsm_snoop_set2_q) begin
@@ -2377,6 +2423,7 @@ module ppc604_dcache_vipt #(
 				end
 			end
 			state[B_PTW_MEM]: begin
+				fsm_mem_hi_q <= ptw_addr[31:20];
 				if (mem_ack)
 					fsm_next_state_q <= S_IDLE;
 			end
@@ -2389,6 +2436,11 @@ module ppc604_dcache_vipt #(
 					else if (fsm_cur_set_q[7] != fsm_req_set_q[7])
 						fsm_cur_set_q <= fsm_req_set_q;
 				end
+			end
+			state[B_FSM_WR]: begin
+				fsm_mem_hi_q <= fsm_next_state_q[B_WB_REQ]  ? wb_rpn_q[19:8] :
+				                fsm_next_state_q[B_PTW_MEM] ? ptw_addr[31:20] :
+				                                              fsm_rpn_q[19:8];
 			end
 			default: ;
 		endcase
@@ -2430,6 +2482,7 @@ module ppc604_dcache_vipt #(
 			d1b_stale_q         <= 1'b0;
 			d1b_pass2_q         <= 1'b0;
 			saved_cnt_q         <= 2'd0;
+			saved_empty_q       <= 1'b1;
 			saved_head_q        <= 1'b0;
 			wb_rd_capt_q        <= 1'b0;
 			wb_rd_done_q        <= 1'b0;
@@ -2660,14 +2713,16 @@ module ppc604_dcache_vipt #(
 				d1b_stale_q     <= 1'b0;
 				d1b_pass2_q     <= 1'b0;
 				saved_cnt_q     <= 2'd0;
+				saved_empty_q   <= 1'b1;
 				d2_valid_q      <= 1'b0;
 				d2_pass2_q      <= 1'b0;
 				d2_data_stale_q <= 1'b0;
 			end else if (state[B_IDLE]) begin
 				if (d2_step_pass2) begin
 					if (d1b_valid_q | d1a_valid_q) begin
-						saved_cnt_q  <= (d1b_valid_q & d1a_valid_q) ? 2'd2 : 2'd1;
-						saved_head_q <= ~d1b_valid_q;
+						saved_cnt_q   <= (d1b_valid_q & d1a_valid_q) ? 2'd2 : 2'd1;
+						saved_empty_q <= 1'b0;
+						saved_head_q  <= ~d1b_valid_q;
 					end
 					d1b_valid_q     <= 1'b0;
 					d1b_stale_q     <= 1'b0;
@@ -2713,18 +2768,20 @@ module ppc604_dcache_vipt #(
 
 					if (d1b_do_relaunch) begin
 						if (d1a_valid_q) begin
-							saved_cnt_q  <= 2'd1;
-							saved_head_q <= 1'b1;
+							saved_cnt_q   <= 2'd1;
+							saved_empty_q <= 1'b0;
+							saved_head_q  <= 1'b1;
 						end
 						d1a_valid_q <= 1'b1;
 						d1a_stale_q <= 1'b0;
 						d1a_pass2_q <= d1b_pass2_q;
 					end else if (d1_restore_saved) begin
-						d1a_valid_q  <= 1'b1;
-						d1a_stale_q  <= 1'b0;
-						d1a_pass2_q  <= 1'b0;
-						saved_cnt_q  <= saved_cnt_q - 2'd1;
-						saved_head_q <= 1'b1;
+						d1a_valid_q   <= 1'b1;
+						d1a_stale_q   <= 1'b0;
+						d1a_pass2_q   <= 1'b0;
+						saved_cnt_q   <= saved_cnt_q - 2'd1;
+						saved_empty_q <= (saved_cnt_q == 2'd1);
+						saved_head_q  <= 1'b1;
 					end else if (ex_launch) begin
 						d1a_valid_q <= 1'b1;
 						d1a_stale_q <= 1'b0;
@@ -2802,7 +2859,7 @@ module ppc604_dcache_vipt #(
 						fsm_snoop_set2_q <= mode_604e;
 						state            <= S_PTW_LOOK;
 					end else if ((hid0_dcfi | dcfi_pend_q) & (sb_count == 2'd0) &
-					             ~d2_valid_q & ~d1b_valid_q & ~d1a_valid_q & (saved_cnt_q == 2'd0)) begin
+					             ~d2_valid_q & ~d1b_valid_q & ~d1a_valid_q & saved_empty_q) begin
 						dcfi_pend_q <= 1'b0;
 						state       <= S_SWEEP;
 					end else begin
@@ -2826,7 +2883,7 @@ module ppc604_dcache_vipt #(
 						end else if (d1b_do_relaunch | d1a_do_relaunch | d1_restore_saved) begin
 							state <= S_D1_RELAUNCH;
 						end else if (pf_pend_q & ~d2_valid_q & ~d1b_valid_q & ~d1a_valid_q &
-						             (saved_cnt_q == 2'd0) & ~ex_is_mem_ff & ~sb_has_comm_q) begin
+						             saved_empty_q & ~ex_is_mem_ff & ~sb_has_comm_q) begin
 							fsm_snoop_set2_q <= mode_604e;
 							pf_pend_q        <= 1'b0;
 							state            <= S_PF_LOOK;
@@ -2900,12 +2957,14 @@ module ppc604_dcache_vipt #(
 						d1b_valid_q     <= 1'b0;
 						d1b_stale_q     <= 1'b0;
 						saved_cnt_q     <= 2'd0;
+						saved_empty_q   <= 1'b1;
 						d2_valid_q      <= 1'b0;
 						d2_data_stale_q <= 1'b0;
 					end else if (d2_valid_q) begin
 						if (d1b_valid_q | d1a_valid_q) begin
-							saved_cnt_q  <= (d1b_valid_q & d1a_valid_q) ? 2'd2 : 2'd1;
-							saved_head_q <= ~d1b_valid_q;
+							saved_cnt_q   <= (d1b_valid_q & d1a_valid_q) ? 2'd2 : 2'd1;
+							saved_empty_q <= 1'b0;
+							saved_head_q  <= ~d1b_valid_q;
 						end
 						d1b_valid_q     <= 1'b0;
 						d1b_stale_q     <= 1'b0;
@@ -3470,6 +3529,11 @@ module ppc604_dcache_vipt #(
 			$fatal(1, "fsm_ptw_wsel_q mismatch!");
 		if (~reset & (fsm_mem_req_q != (state[B_FILL_REQ] | state[B_WB_REQ] | state[B_UNC_REQ] | state[B_SB_UNC_REQ] | state[B_PTW_MEM])))
 			$fatal(1, "fsm_mem_req_q mismatch! q=%0b state=%0h", fsm_mem_req_q, state);
+		if (~reset & mem_req &
+		    (fsm_mem_hi_q != (state[B_WB_REQ] ? wb_rpn_q[19:8] : (state[B_PTW_MEM] ? ptw_addr[31:20] : fsm_rpn_q[19:8]))))
+			$fatal(1, "fsm_mem_hi_q mismatch! got=%03h state=%0h", fsm_mem_hi_q, state);
+		if (~reset & (saved_empty_q != (saved_cnt_q == 2'd0)))
+			$fatal(1, "saved_empty_q mismatch! q=%0b cnt=%0d", saved_empty_q, saved_cnt_q);
 		if (~reset & ((state[B_WB_REQ] & fsm_after_wb_fill_q) | state[B_SB_RES] | state[B_PF_RES]) &
 		    (fsm_cur_set_q[6:0] != fsm_req_set_q[6:0]))
 			$fatal(1, "fsm_cur_set_q[6:0] diverged from fsm_req_set_q[6:0]!");

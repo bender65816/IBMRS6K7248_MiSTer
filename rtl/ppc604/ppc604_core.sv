@@ -865,6 +865,7 @@ assign       wb_fpr_fwd_v = wb_spr_v_core_q & wb_has_fp_q;
 (* dont_merge *) logic wb_lfs_pend_q;
 (* dont_merge *) logic wb_lfs_rd_q;
 (* dont_merge *) logic wb_lfs_fpu_q;
+(* preserve, dont_merge *) logic wb_lfs_is_den_q;
 (* dont_merge, maxfan = 48 *) logic wb_stall_fast_q;
 (* dont_merge *) logic wb_stall_dc_q;
 wire         wb_hold_q = wb_lfs_pend_q | wb_cq_hold_q | wb_sp_hold_q;
@@ -970,6 +971,7 @@ logic [31:5] dc_snoop_addr;
 logic        ic_snoop_req, ic_snoop_ack;
 (* dont_merge *) logic snoop_req_in_q;
 (* dont_merge *) logic snoop_req_dc_q;
+(* preserve, dont_merge *) logic snoop_req_dc_out_q;
 logic        snoop_we_in_q;
 logic [31:5] snoop_addr_in_q;
 logic        snp_dc_done_q, snp_ic_done_q;
@@ -1305,7 +1307,7 @@ end
 // Dual-Cache L1D + L1I External & L1I-Miss Snoop Coordinator (Deadlock-Free)
 // =========================================================================
 wire ext_dc_snoop_req = snoop_req_dc_q & ~snp_dc_done_q & ~ic_snp_wait;
-assign dc_snoop_req   = ic_snp_wait | ext_dc_snoop_req;
+assign dc_snoop_req   = snoop_req_dc_out_q;
 assign dc_snoop_we    = ~ic_snp_wait & snoop_we_in_q;
 assign dc_snoop_addr  = ic_snp_wait ? ic_snp_addr_q : snoop_addr_in_q;
 assign ic_snoop_req   = snoop_req_in_q & ~snp_ic_done_q;
@@ -1314,7 +1316,15 @@ wire ic_snp_done_now  = snp_ic_done_q | (ic_snoop_req & ic_snoop_ack);
 wire snoop_all_done   = snoop_req_in_q & snoop_req & dc_snp_done_now & ic_snp_done_now;
 assign snoop_ack      = snoop_all_done;
 
+wire nxt_snoop_req_dc_w = ~(reset | ~snoop_req | snoop_all_done) &
+                          (~snoop_req_in_q | (snoop_req_dc_q & ~(ext_dc_snoop_req & dc_snoop_ack)));
+wire nxt_ic_snp_wait_w  = ~reset & (
+                          ((ic_snp_st_q == ICSNP_IDLE) & ic_mem_req & ic_need_snp &
+                           ~snoop_req_in_q & ~snoop_req & ~(mem_active_q & ~mem_owner_q)) |
+                          ((ic_snp_st_q == ICSNP_WAIT) & ~dc_snoop_ack));
+
 always_ff @(posedge clk) begin
+	snoop_req_dc_out_q <= nxt_ic_snp_wait_w | nxt_snoop_req_dc_w;
 	if (~snoop_req_in_q) begin
 		snoop_we_in_q   <= snoop_we;
 		snoop_addr_in_q <= snoop_addr;
@@ -1331,7 +1341,10 @@ always_ff @(posedge clk) begin
 		snoop_req_in_q <= 1'b1;
 		snoop_req_dc_q <= 1'b1;
 	end else begin
-		if (ext_dc_snoop_req & dc_snoop_ack) snp_dc_done_q <= 1'b1;
+		if (ext_dc_snoop_req & dc_snoop_ack) begin
+			snp_dc_done_q  <= 1'b1;
+			snoop_req_dc_q <= 1'b0;
+		end
 		if (ic_snoop_req     & ic_snoop_ack) snp_ic_done_q <= 1'b1;
 	end
 end
@@ -1627,7 +1640,7 @@ ppc604_is_gpr_byp u_gpr_byp_b (
 );
 
 // ---- Pure-FF IS FPR Bypass (WB + 0-lag CQ pipe/pop + WR -> IS; 2 LUT5s/bit!) ----
-wire        wb_lfs_is_den   = (wb_q.rd_val[30:23] == 8'd0) & (wb_q.rd_val[22:0] != 23'd0);
+wire        wb_lfs_is_den   = wb_lfs_is_den_q;
 wire        wb_fpr_live_v   = wb_fpr_fwd_v & ~flush_pipe_q;
 wire        cq_fp_pop_v     = cq_pop_fire & fpu_cq_pop_frd_we;
 wire        cq_byp_ok_w     = ~flush_pipe_q & ~any_pre_cq;
@@ -3863,17 +3876,28 @@ wire            wb_hold_rel_ff_w       = ~flush_pipe_q & ~wb_hold_keep_ff_w;
 (* keep *) wire wb_spr_v_nxt_1_en_lc   = ~dc_d2_resp_valid ? wb_spr_v_r0_ff_w :
                                          (dc_d2_exc_valid  ? wb_spr_v_r1_e1_ff_w : wb_spr_v_r1_e0_ff_w);
 
+(* keep *) wire d2_lfs_ez0_w = (dc_d2_rdata[30:25] == 6'd0);
+(* keep *) wire d2_lfs_ez1_w = d2_q.is_mem_rd & (dc_d2_rdata[24:23] == 2'd0);
+(* keep *) wire d2_lfs_mz0_w = (dc_d2_rdata[5:0]   != 6'd0);
+(* keep *) wire d2_lfs_mz1_w = (dc_d2_rdata[11:6]  != 6'd0);
+(* keep *) wire d2_lfs_mz2_w = (dc_d2_rdata[17:12] != 6'd0);
+(* keep *) wire d2_lfs_mz3_w = (dc_d2_rdata[22:18] != 5'd0);
+
 always_ff @(posedge clk) begin
 	if (reset) begin
 		wb_stall_fast_q <= 1'b0;
 		wb_stall_dc_q   <= 1'b0;
 		wb_spr_v_q      <= 1'b0;
 		wb_spr_v_core_q <= 1'b0;
+		wb_lfs_is_den_q <= 1'b0;
 	end else begin
 		wb_stall_fast_q <= wb_stall_nxt_0_en_lc;
 		wb_stall_dc_q   <= wb_stall_nxt_1_en_lc;
 		wb_spr_v_q      <= wb_spr_v_nxt_0_en_lc;
 		wb_spr_v_core_q <= wb_spr_v_nxt_1_en_lc;
+		if (~wb_lfs_rd_q & ~wb_hold_g[13])
+			wb_lfs_is_den_q <= d2_lfs_ez0_w & d2_lfs_ez1_w &
+			                   (d2_lfs_mz0_w | d2_lfs_mz1_w | d2_lfs_mz2_w | d2_lfs_mz3_w);
 	end
 end
 
@@ -5237,6 +5261,12 @@ always_ff @(posedge clk) begin
 			$fatal(1, "ppc604_core: wb_spr_v_q mismatch");
 		if (wb_stall_fast_q != wb_hold_q)
 			$fatal(1, "ppc604_core: wb_stall_fast_q mismatch");
+		if ((wb_lfs_pend_q | wb_lfs_rd_q | wb_lfs_fpu_q) &
+		    (wb_lfs_is_den_q != ((wb_q.rd_val[30:23] == 8'd0) & (wb_q.rd_val[22:0] != 23'd0))))
+			$fatal(1, "ppc604_core: wb_lfs_is_den_q mismatch");
+		if ((snoop_req_dc_q != (snoop_req_in_q & ~snp_dc_done_q)) |
+		    (snoop_req_dc_out_q != (ic_snp_wait | (snoop_req_in_q & ~snp_dc_done_q & ~ic_snp_wait))))
+			$fatal(1, "ppc604_core: snoop_req_dc_out_q mismatch");
 		if (d2_is_mem_v_q != (d2_v & d2_q.is_mem))
 			$fatal(1, "ppc604_core: d2_is_mem_v_q mismatch");
 		if (d2_non_mem_v_q != (d2_v & ~d2_q.is_mem))
